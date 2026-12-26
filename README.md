@@ -301,7 +301,8 @@ was asked to unlock, which failed twice before version 1.2.
 - **One password, full permissions.** There is no owner-versus-user
   distinction and no way to restrict printing or copying.
 - **Structural streams must be FlateDecode.** Xref and object streams using
-  other filters cannot be read, so the file cannot be rewritten.
+  other filters cannot be read, so the file cannot be rewritten and is
+  reported as failed.
 - **Top-level folder only, PDF only, interactive only.** No recursion, no
   other formats, and the folder picker needs a real terminal.
 

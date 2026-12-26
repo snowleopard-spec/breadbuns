@@ -84,6 +84,17 @@ func Write(doc *Document, opts WriteOptions) ([]byte, error) {
 		objs = append(objs, outObj{num: num, gen: doc.GenOf(num), val: transformed})
 	}
 
+	// Whatever could not be read is missing from objs. When that is a whole
+	// object stream, or the root of the document, the result would be a
+	// broken file that (on unlock) replaces a good one, so refuse.
+	if doc.objStmErr != nil {
+		return nil, doc.objStmErr
+	}
+	root, _ := doc.Resolve(doc.trailer["Root"]).(Dict)
+	if _, ok := doc.Resolve(root["Pages"]).(Dict); !ok {
+		return nil, fmt.Errorf("pdf: document catalog or page tree cannot be read")
+	}
+
 	// The xref table below has a line for every number up to the highest, so
 	// one absurd object number in a corrupt file would exhaust memory.
 	if maxNum > maxObjectNumber {

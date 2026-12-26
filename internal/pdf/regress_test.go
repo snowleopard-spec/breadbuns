@@ -120,6 +120,43 @@ func TestObjectStreamFlattened(t *testing.T) {
 	}
 }
 
+// If an object stream cannot be read, its members would vanish from the
+// rewritten file. That must be an error, because an unlock then replaces
+// the original.
+func TestUnreadableObjectStreamIsAnError(t *testing.T) {
+	for name, data := range map[string][]byte{
+		"unsupported filter": objStmPDF("/N 1/First 4/Filter/LZWDecode", "4 0 (hello)"),
+		"truncated":          objStmPDF("/N 1/First 400", "4 0 (hello)"),
+		"missing header":     objStmPDF("/N 2/First 4", "4 0 (hello)"),
+	} {
+		doc, err := Parse(data)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if _, err := Write(doc, WriteOptions{}); err == nil {
+			t.Errorf("%s: Write succeeded with objects missing", name)
+		}
+	}
+}
+
+// A document whose catalog or page tree cannot be read must not be
+// "successfully" rewritten into an empty file.
+func TestUnreadableCatalogIsAnError(t *testing.T) {
+	good := buildPDF("", catalog, pages)
+	for name, data := range map[string][]byte{
+		"catalog": bytes.Replace(good, []byte("1 0 obj"), []byte("9 0 obj"), 1),
+		"pages":   bytes.Replace(good, []byte("2 0 obj"), []byte("9 0 obj"), 1),
+	} {
+		doc, err := Parse(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Write(doc, WriteOptions{}); err == nil {
+			t.Errorf("%s: Write succeeded without it", name)
+		}
+	}
+}
+
 // An absurd object number must not make the writer pad the cross-reference
 // table with billions of free entries.
 func TestHugeObjectNumberIsRejected(t *testing.T) {

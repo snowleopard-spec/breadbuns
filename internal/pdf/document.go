@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"errors"
 	"fmt"
 	"os"
 )
@@ -17,6 +18,7 @@ type Document struct {
 	objCache    map[int]interface{}
 	objGenCache map[int]int
 	objStmCache map[int]map[int]interface{} // streamObjNum -> (member obj num -> value)
+	objStmErr   error                       // first object stream that could not be read
 
 	// streamDecrypt, when set, is applied to the raw bytes of object
 	// streams before they are decoded. In an encrypted file the object
@@ -109,6 +111,7 @@ func (d *Document) SetStreamDecryptor(fn Transform) {
 	d.objCache = map[int]interface{}{}
 	d.objGenCache = map[int]int{}
 	d.objStmCache = map[int]map[int]interface{}{}
+	d.objStmErr = nil
 }
 
 // InObjectStream reports whether object num is stored inside an object
@@ -190,37 +193,41 @@ func (d *Document) validOffset(off int64) bool {
 func (d *Document) getFromObjStream(streamNum, wantNum int) interface{} {
 	members, ok := d.objStmCache[streamNum]
 	if !ok {
-		members = d.decodeObjStream(streamNum)
+		var err error
+		members, err = d.decodeObjStream(streamNum)
+		if err != nil && d.objStmErr == nil {
+			d.objStmErr = fmt.Errorf("pdf: object stream %d cannot be read: %w", streamNum, err)
+		}
 		d.objStmCache[streamNum] = members
 	}
 	return members[wantNum]
 }
 
-func (d *Document) decodeObjStream(streamNum int) map[int]interface{} {
+func (d *Document) decodeObjStream(streamNum int) (map[int]interface{}, error) {
 	out := map[int]interface{}{}
 	entry, ok := d.xref[streamNum]
 	if !ok || entry.inStream || !d.validOffset(entry.offset) {
-		return out
+		return out, errors.New("not found")
 	}
 	p := &parser{data: d.data, pos: int(entry.offset), length: d.directLength}
 	objNum, objGen, obj, err := p.parseIndirectObject()
 	if err != nil {
-		return out
+		return out, err
 	}
 	s, ok := obj.(*Stream)
 	if !ok {
-		return out
+		return out, errors.New("not a stream")
 	}
 	if d.streamDecrypt != nil {
 		plain, err := d.streamDecrypt(Ref{Num: objNum, Gen: objGen}, true, s.Data)
 		if err != nil {
-			return out
+			return out, err
 		}
 		s = &Stream{Dict: s.Dict, Data: plain}
 	}
 	raw, err := decodeStreamForStructure(s)
 	if err != nil {
-		return out
+		return out, err
 	}
 	n := dictInt(s.Dict, "N", 0)
 	first := dictInt(s.Dict, "First", 0)
@@ -232,19 +239,19 @@ func (d *Document) decodeObjStream(streamNum int) map[int]interface{} {
 		hp.skipWhitespaceAndComments()
 		numVal, _, err := hp.scanNumber()
 		if err != nil {
-			break
+			return out, fmt.Errorf("bad header: %w", err)
 		}
 		hp.skipWhitespaceAndComments()
 		offVal, _, err := hp.scanNumber()
 		if err != nil {
-			break
+			return out, fmt.Errorf("bad header: %w", err)
 		}
 		pairs = append(pairs, pair{int(numVal), int(offVal)})
 	}
 	for _, pr := range pairs {
 		pos := first + pr.off
 		if pos < 0 || pos > len(raw) {
-			continue
+			return out, errors.New("truncated")
 		}
 		op := &parser{data: raw, pos: pos}
 		v, err := op.parseObject()
@@ -253,7 +260,7 @@ func (d *Document) decodeObjStream(streamNum int) map[int]interface{} {
 		}
 		out[pr.num] = v
 	}
-	return out
+	return out, nil
 }
 
 // AllObjects returns every "real" indirect object number in the document,
