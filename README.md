@@ -136,10 +136,10 @@ comments, names with `#xx` escapes, literal strings with all escape forms and
 nested parentheses, hex strings, arrays, dictionaries, numbers, `N G R`
 references, and `N G obj ... endobj` wrappers.
 
-Stream bodies are located using `/Length` when it is a direct integer and the
-`endstream` keyword follows where expected. Otherwise the parser scans forward
-for `endstream` and trims one trailing end-of-line, so a wrong or indirect
-`/Length` still yields the right bytes.
+Stream bodies are located using `/Length`, looked up through the xref when it
+is an indirect reference, provided the `endstream` keyword follows where
+expected. Otherwise the parser scans forward for `endstream` and trims one
+trailing end-of-line, which recovers most files with a wrong `/Length`.
 
 Nesting depth is capped at 512 levels. A file with a million nested brackets
 returns `errTooDeep` rather than overflowing the stack.

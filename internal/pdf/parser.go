@@ -20,6 +20,9 @@ type parser struct {
 	data  []byte
 	pos   int
 	depth int // current array/dict nesting level
+
+	// length, when set, looks up an indirect stream /Length.
+	length func(Ref) (int, bool)
 }
 
 func isWhitespace(b byte) bool {
@@ -328,6 +331,9 @@ func (p *parser) parseDictOrStream() (interface{}, error) {
 		}
 		dataStart := p.pos
 		length, ok := staticInt(d["Length"])
+		if ref, isRef := d["Length"].(Ref); isRef && p.length != nil {
+			length, ok = p.length(ref)
+		}
 		var dataEnd int
 		if ok && length >= 0 && length <= len(p.data)-dataStart {
 			dataEnd = dataStart + length
@@ -341,7 +347,7 @@ func (p *parser) parseDictOrStream() (interface{}, error) {
 			dataEnd = -1
 		}
 		if dataEnd < 0 {
-			// /Length was indirect, wrong, or missing: scan for "endstream".
+			// /Length was unresolvable, wrong, or missing: scan for "endstream".
 			idx := indexOf(p.data, dataStart, []byte("endstream"))
 			if idx < 0 {
 				return nil, errEOF

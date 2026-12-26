@@ -140,3 +140,29 @@ func TestHugeObjectNumberIsRejected(t *testing.T) {
 		t.Fatal("writer is padding the xref table")
 	}
 }
+
+// A stream whose /Length is an indirect reference must use that length.
+// Guessing from "endstream" loses a byte when the data ends in CR, and cuts
+// the data short when it contains the word itself.
+func TestIndirectLength(t *testing.T) {
+	for _, body := range []string{"binary data\r", "ends in newline\n", "has endstream inside"} {
+		data := buildPDF("", catalog, pages,
+			"<</Length 4 0 R>>stream\n"+body+"\nendstream", fmt.Sprint(len(body)))
+		doc, err := Parse(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, _ := doc.Resolve(Ref{Num: 3}).(*Stream)
+		if s == nil || string(s.Data) != body {
+			t.Errorf("want %q, got %+v", body, s)
+		}
+	}
+	// A self-referencing length must not recurse.
+	doc, err := Parse(buildPDF("", catalog, pages, "<</Length 3 0 R>>stream\nabc\nendstream"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := doc.Resolve(Ref{Num: 3}).(*Stream); s == nil || string(s.Data) != "abc" {
+		t.Errorf("self-referencing length: got %+v", s)
+	}
+}

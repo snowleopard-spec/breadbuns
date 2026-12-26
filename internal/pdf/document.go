@@ -143,7 +143,7 @@ func (d *Document) get(num int) interface{} {
 	} else if !d.validOffset(entry.offset) {
 		val = nil
 	} else {
-		p := &parser{data: d.data, pos: int(entry.offset)}
+		p := &parser{data: d.data, pos: int(entry.offset), length: d.streamLength}
 		n, g, v, err := p.parseIndirectObject()
 		if err != nil || n != num {
 			val = nil
@@ -154,6 +154,30 @@ func (d *Document) get(num int) interface{} {
 	}
 	d.objCache[num] = val
 	return val
+}
+
+// streamLength resolves an indirect stream /Length.
+func (d *Document) streamLength(ref Ref) (int, bool) {
+	if entry, ok := d.xref[ref.Num]; ok && entry.inStream {
+		return staticInt(d.getFromObjStream(entry.streamNum, ref.Num))
+	}
+	return d.directLength(ref)
+}
+
+// directLength is streamLength for object-stream containers: it only looks at
+// objects in the file body. It parses without a length lookup of its own, so
+// a malformed file whose lengths refer to each other cannot cause recursion.
+func (d *Document) directLength(ref Ref) (int, bool) {
+	entry, ok := d.xref[ref.Num]
+	if !ok || entry.inStream || !d.validOffset(entry.offset) {
+		return 0, false
+	}
+	p := &parser{data: d.data, pos: int(entry.offset)}
+	n, _, v, err := p.parseIndirectObject()
+	if err != nil || n != ref.Num {
+		return 0, false
+	}
+	return staticInt(v)
 }
 
 // validOffset reports whether a byte offset taken from the file's own
@@ -178,7 +202,7 @@ func (d *Document) decodeObjStream(streamNum int) map[int]interface{} {
 	if !ok || entry.inStream || !d.validOffset(entry.offset) {
 		return out
 	}
-	p := &parser{data: d.data, pos: int(entry.offset)}
+	p := &parser{data: d.data, pos: int(entry.offset), length: d.directLength}
 	objNum, objGen, obj, err := p.parseIndirectObject()
 	if err != nil {
 		return out
