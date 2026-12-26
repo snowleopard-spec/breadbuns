@@ -6,12 +6,15 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"breadbuns/internal/browse"
 	"breadbuns/internal/pdf"
@@ -288,19 +291,14 @@ func encryptFile(src, password string) error {
 	if err != nil {
 		return fmt.Errorf("reading original: %w", err)
 	}
-	if err := os.WriteFile(dst, data, 0o644); err != nil {
-		return fmt.Errorf("creating copy: %w", err)
-	}
 
 	doc, err := pdf.Parse(data)
 	if err != nil {
-		os.Remove(dst)
 		return fmt.Errorf("parsing PDF: %w", err)
 	}
 
 	fileKey, err := pdfcrypt.GenerateFileKey()
 	if err != nil {
-		os.Remove(dst)
 		return err
 	}
 	encDict := pdfcrypt.BuildEncryptDict(password, fileKey)
@@ -310,10 +308,9 @@ func encryptFile(src, password string) error {
 		EncryptDict: encDict,
 	})
 	if err != nil {
-		os.Remove(dst)
 		return fmt.Errorf("encrypting: %w", err)
 	}
-	if err := os.WriteFile(dst, out, 0o644); err != nil {
+	if err := replaceFile(dst, out); err != nil {
 		return fmt.Errorf("writing encrypted copy: %w", err)
 	}
 	return nil
@@ -346,15 +343,80 @@ func decryptFile(src, password string) (warning string, err error) {
 		return "", fmt.Errorf("decrypting: %w", err)
 	}
 
-	tmp := src + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
+	if err := replaceFile(src, out); err != nil {
 		return "", fmt.Errorf("writing: %w", err)
 	}
-	if err := os.Rename(tmp, src); err != nil {
-		os.Remove(tmp)
-		return "", fmt.Errorf("replacing original: %w", err)
-	}
 	return warning, nil
+}
+
+// replaceFile atomically creates or replaces path with data: the bytes go to
+// a temporary file in the same folder, are flushed to disk, and only then
+// renamed into place, so a failure or interrupt at any point leaves whatever
+// was at path intact. An existing file's permissions are kept, and a symlink
+// is followed rather than replaced.
+func replaceFile(path string, data []byte) (err error) {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	tmp := filepath.Join(filepath.Dir(path), ".breadbuns-"+rand.Text()+".tmp")
+	stop := onInterrupt(func() { os.Remove(tmp) })
+	defer stop()
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(tmp)
+		}
+	}()
+	if st, serr := os.Stat(path); serr == nil {
+		if err = f.Chmod(st.Mode().Perm()); err != nil {
+			return err
+		}
+	}
+	if _, err = f.Write(data); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// onInterrupt arranges for cleanup to run if the process is interrupted or
+// terminated before stop is called; the process then exits as it would have.
+func onInterrupt(cleanup func()) (stop func()) {
+	ch := make(chan os.Signal, 1)
+	done := make(chan struct{})
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		var sig os.Signal
+		select {
+		case sig = <-ch:
+		case <-done:
+			// A signal that raced with stop must still end the program.
+			select {
+			case sig = <-ch:
+			default:
+				return
+			}
+		}
+		cleanup()
+		code := 1
+		if n, ok := sig.(syscall.Signal); ok {
+			code = 128 + int(n)
+		}
+		os.Exit(code)
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+	}
 }
 
 // trailerID returns the first element of the trailer's /ID array, which the

@@ -95,17 +95,19 @@ is hand-written on the Go standard library.
 `run()` drives the interactive sequence above and holds the two per-file
 operations.
 
-- `encryptFile` reads the source, writes the `_locked` copy first (so an
-  early failure can remove it), parses the original, generates a random
-  32-byte file key, builds the `/Encrypt` dictionary, and calls `pdf.Write`
-  with an encrypting transform and the dictionary. The output overwrites the
-  copy.
+- `encryptFile` reads the source, parses it, generates a random 32-byte file
+  key, builds the `/Encrypt` dictionary, and calls `pdf.Write` with an
+  encrypting transform and the dictionary. The output is written to the
+  `_locked` copy through `replaceFile`.
 - `decryptFile` loads the file, resolves its `/Encrypt` dictionary,
   authenticates the password to recover the file key, checks the `/Perms`
   integrity block (a failure becomes a warning, not an error), installs the
   decryptor on the document so object streams can be read, then writes with a
-  decrypting transform and no `/Encrypt` dictionary. Output goes to
-  `<file>.tmp` and is renamed over the original.
+  decrypting transform and no `/Encrypt` dictionary. The
+  output replaces the original through `replaceFile`.
+- `replaceFile` writes to a temporary file in the same folder, syncs it, and
+  renames it into place. It keeps an existing file's permissions, follows
+  symlinks, and removes the temporary file on failure or Ctrl-C.
 - `readPassword` uses `term.ReadPassword` on a terminal and falls back to a
   plain line read otherwise, which is what lets the tests drive it.
 
@@ -287,9 +289,9 @@ was asked to unlock, which failed twice before version 1.2.
   misleading, so it is not carried over.
 - **Wrong `/Length` values are tolerated.** If the declared stream length does
   not land on `endstream`, the parser scans for it instead.
-- **Failed operations leave no trace.** A failed encrypt removes the partial
-  `_locked` copy. A failed decrypt never touches the original because the
-  output goes to a temp file first.
+- **Failed operations leave no trace.** Both directions write to a
+  temporary file first, so a failed encrypt leaves an earlier `_locked` copy
+  alone and a failed decrypt never touches the original.
 
 ## Limitations
 
