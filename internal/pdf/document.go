@@ -21,6 +21,10 @@ type Document struct {
 	objStmCache map[int]map[int]interface{} // streamObjNum -> (member obj num -> value)
 	objStmErr   error                       // first object stream that could not be read
 
+	// unreadable holds the reason for each object that the xref lists but
+	// that could not be read (as opposed to being null or absent).
+	unreadable map[int]error
+
 	// streamDecrypt, when set, is applied to the raw bytes of object
 	// streams before they are decoded. In an encrypted file the object
 	// streams themselves are encrypted, so their members cannot be read
@@ -71,6 +75,7 @@ func Parse(data []byte) (*Document, error) {
 		objCache:    map[int]interface{}{},
 		objGenCache: map[int]int{},
 		objStmCache: map[int]map[int]interface{}{},
+		unreadable:  map[int]error{},
 	}, nil
 }
 
@@ -108,6 +113,7 @@ func (d *Document) SetStreamDecryptor(fn Transform) {
 	d.objGenCache = map[int]int{}
 	d.objStmCache = map[int]map[int]interface{}{}
 	d.objStmErr = nil
+	d.unreadable = map[int]error{}
 }
 
 // InObjectStream reports whether object num is stored inside an object
@@ -137,15 +143,22 @@ func (d *Document) get(num int) interface{} {
 	}
 	var val interface{}
 	if entry.inStream {
-		val = d.getFromObjStream(entry.streamNum, num)
+		var ok bool
+		if val, ok = d.getFromObjStream(entry.streamNum, num); !ok {
+			d.unreadable[num] = fmt.Errorf("missing or malformed in object stream %d", entry.streamNum)
+		}
 		d.objGenCache[num] = 0
+	} else if entry.offset == 0 {
+		val = nil // no object can start there; writers use it for "no object"
 	} else if !d.validOffset(entry.offset) {
-		val = nil
+		d.unreadable[num] = errors.New("its offset is outside the file")
 	} else {
 		p := &parser{data: d.data, pos: int(entry.offset), length: d.streamLength}
 		n, g, v, err := p.parseIndirectObject()
-		if err != nil || n != num {
-			val = nil
+		if err != nil {
+			d.unreadable[num] = err
+		} else if n != num {
+			d.unreadable[num] = fmt.Errorf("found object %d in its place", n)
 		} else {
 			val = v
 			d.objGenCache[num] = g
@@ -158,7 +171,8 @@ func (d *Document) get(num int) interface{} {
 // streamLength resolves an indirect stream /Length.
 func (d *Document) streamLength(ref Ref) (int, bool) {
 	if entry, ok := d.xref[ref.Num]; ok && entry.inStream {
-		return staticInt(d.getFromObjStream(entry.streamNum, ref.Num))
+		v, _ := d.getFromObjStream(entry.streamNum, ref.Num)
+		return staticInt(v)
 	}
 	return d.directLength(ref)
 }
@@ -186,7 +200,7 @@ func (d *Document) validOffset(off int64) bool {
 	return off >= 0 && off < int64(len(d.data))
 }
 
-func (d *Document) getFromObjStream(streamNum, wantNum int) interface{} {
+func (d *Document) getFromObjStream(streamNum, wantNum int) (interface{}, bool) {
 	members, ok := d.objStmCache[streamNum]
 	if !ok {
 		var err error
@@ -196,7 +210,8 @@ func (d *Document) getFromObjStream(streamNum, wantNum int) interface{} {
 		}
 		d.objStmCache[streamNum] = members
 	}
-	return members[wantNum]
+	v, ok := members[wantNum]
+	return v, ok
 }
 
 func (d *Document) decodeObjStream(streamNum int) (map[int]interface{}, error) {
@@ -257,6 +272,54 @@ func (d *Document) decodeObjStream(streamNum int) (map[int]interface{}, error) {
 		out[pr.num] = v
 	}
 	return out, nil
+}
+
+// checkComplete returns an error if any object the document actually uses,
+// directly or through other objects, could not be read. Unreadable objects
+// that nothing refers to are harmless leftovers.
+func (d *Document) checkComplete() error {
+	if len(d.unreadable) == 0 {
+		return nil
+	}
+	seen := map[int]bool{}
+	var queue []int
+	var visit func(obj interface{})
+	visit = func(obj interface{}) {
+		switch v := obj.(type) {
+		case Ref:
+			if !seen[v.Num] {
+				seen[v.Num] = true
+				queue = append(queue, v.Num)
+			}
+		case Array:
+			for _, e := range v {
+				visit(e)
+			}
+		case Dict:
+			for _, e := range v {
+				visit(e)
+			}
+		case *Stream:
+			for k, e := range v.Dict {
+				if k != "Length" { // the writer supplies its own
+					visit(e)
+				}
+			}
+		}
+	}
+	for _, k := range []Name{"Root", "Info", "ID"} {
+		visit(d.trailer[k])
+	}
+	for len(queue) > 0 {
+		num := queue[0]
+		queue = queue[1:]
+		val := d.get(num)
+		if err := d.unreadable[num]; err != nil {
+			return fmt.Errorf("pdf: object %d cannot be read: %w", num, err)
+		}
+		visit(val)
+	}
+	return nil
 }
 
 // AllObjects returns every "real" indirect object number in the document,

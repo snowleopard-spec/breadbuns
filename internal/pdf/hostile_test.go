@@ -39,6 +39,7 @@ func TestOutOfRangeXrefOffsets(t *testing.T) {
 		objCache:    map[int]interface{}{},
 		objGenCache: map[int]int{},
 		objStmCache: map[int]map[int]interface{}{},
+		unreadable:  map[int]error{},
 	}
 	for _, n := range []int{1, 2, 3} {
 		if v := d.Resolve(Ref{Num: n}); v != nil {

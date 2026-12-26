@@ -235,3 +235,44 @@ func TestSignatureContentsNotTransformed(t *testing.T) {
 		t.Fatalf("unexpected output:\n%s", out)
 	}
 }
+
+// Leaving out a single unreadable object is only acceptable when nothing in
+// the document uses it.
+func TestUnreadableObjectIsAnErrorWhenUsed(t *testing.T) {
+	const root = "<</Type/Catalog/Pages 2 0 R/X 3 0 R>>"
+	const bad = "<</A --5>>"
+	inStream := func(root, member string) []byte {
+		data := string(objStmPDF("/N 1/First 4", member))
+		// Same length, so the offsets in the file stay right.
+		return []byte(strings.Replace(data, catalog, root, 1))
+	}
+	usesMember := "<</Pages 2 0 R/Abcd 4 0 R>>  "
+	for _, tc := range []struct {
+		name string
+		data []byte
+		fail bool
+	}{
+		{"used", buildPDF("", root, pages, bad), true},
+		{"used indirectly", buildPDF("", root, pages, "[4 0 R]", bad), true},
+		{"used by trailer", buildPDF("/Info 3 0 R", catalog, pages, bad), true},
+		{"wrong offset", bytes.Replace(buildPDF("", root, pages, "(x)"), []byte("3 0 obj"), []byte("8 0 obj"), 1), true},
+		{"member used", inStream(usesMember, "4 0 --5"), true},
+		{"member absent", inStream(usesMember, "9 0 (x)"), true},
+		{"member fine", inStream(usesMember, "4 0 (x)"), false},
+		{"member null", inStream(usesMember, "4 0 null"), false},
+		{"unused", buildPDF("", catalog, pages, bad), false},
+		{"used only by an unused object", buildPDF("", catalog, pages, "[4 0 R]", bad), false},
+		{"null", buildPDF("", root, pages, "null"), false},
+		{"empty", buildPDF("", root, pages, ""), false},
+		{"missing", buildPDF("", root, pages), false},
+		{"only a stream length", buildPDF("", root, pages, "<</Length 4 0 R>>stream\nabc\nendstream", bad), false},
+	} {
+		doc, err := Parse(tc.data)
+		if err != nil {
+			t.Fatal(tc.name, err)
+		}
+		if _, err := Write(doc, WriteOptions{}); (err != nil) != tc.fail {
+			t.Errorf("%s: error = %v, want failure %v", tc.name, err, tc.fail)
+		}
+	}
+}

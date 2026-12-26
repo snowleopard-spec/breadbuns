@@ -479,6 +479,10 @@ func (p *parser) parseIndirectObject() (num, gen int, obj interface{}, err error
 	if !p.matchKeyword("obj") {
 		return 0, 0, nil, fmt.Errorf("pdf: expected 'obj' keyword at offset %d", p.pos)
 	}
+	p.skipWhitespaceAndComments()
+	if p.matchKeyword("endobj") {
+		return int(n), int(g), nil, nil // an empty object is read as null
+	}
 	val, err := p.parseObject()
 	if err != nil {
 		return 0, 0, nil, err

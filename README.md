@@ -294,6 +294,9 @@ was asked to unlock, which failed twice before version 1.2.
   misleading, so it is not carried over.
 - **Wrong `/Length` values are tolerated.** If the declared stream length does
   not land on `endstream`, the parser scans for it instead.
+- **Damaged files fail instead of losing content.** If an object the document
+  uses cannot be read, the file is reported as failed and nothing is written.
+  An unreadable object that nothing refers to is dropped.
 - **Failed operations leave no trace.** Both directions write to a
   temporary file first, so a failed encrypt leaves an earlier `_locked` copy
   alone and a failed decrypt never touches the original.

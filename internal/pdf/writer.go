@@ -100,14 +100,18 @@ func Write(doc *Document, opts WriteOptions) ([]byte, error) {
 	}
 
 	// Whatever could not be read is missing from the output. When that is an
-	// object stream, or the root of the document, the result would be a
-	// broken file that (on unlock) replaces a good one, so refuse.
+	// object stream, the root of the document, or anything else the document
+	// uses, the result would be a broken file that (on unlock) replaces a
+	// good one, so refuse.
 	if doc.objStmErr != nil {
 		return nil, doc.objStmErr
 	}
 	root, _ := doc.Resolve(doc.trailer["Root"]).(Dict)
 	if _, ok := doc.Resolve(root["Pages"]).(Dict); !ok {
 		return nil, fmt.Errorf("pdf: document catalog or page tree cannot be read")
+	}
+	if err := doc.checkComplete(); err != nil {
+		return nil, err
 	}
 
 	// The xref table below has a line for every number up to the highest, so
