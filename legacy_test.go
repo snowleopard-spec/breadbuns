@@ -108,3 +108,27 @@ func streamHashes(t *testing.T, path string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// V5/R5 (Acrobat 9, Extension Level 3) hashes passwords with plain SHA-256.
+func TestDecryptR5(t *testing.T) {
+	qpdfPath, err := exec.LookPath("qpdf")
+	if err != nil {
+		t.Skip("qpdf not installed; the R5 fixture is generated with it")
+	}
+	for _, pw := range []string{"upw", "opw"} {
+		enc := filepath.Join(t.TempDir(), "r5.pdf")
+		if out, err := exec.Command(qpdfPath, "--allow-weak-crypto", "--encrypt", "upw", "opw", "256", "--force-R5", "--",
+			filepath.Join("testdata", "sample.pdf"), enc).CombinedOutput(); err != nil {
+			t.Fatalf("qpdf encrypt: %v\n%s", err, out)
+		}
+		if _, err := decryptFile(enc, "wrong"); err == nil {
+			t.Fatal("wrong password accepted")
+		}
+		if warn, err := decryptFile(enc, pw); err != nil || warn != "" {
+			t.Fatalf("%s: %q %v", pw, warn, err)
+		}
+		if out, err := exec.Command(qpdfPath, "--check", enc).CombinedOutput(); err != nil {
+			t.Fatalf("qpdf --check: %v\n%s", err, out)
+		}
+	}
+}

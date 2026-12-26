@@ -116,17 +116,22 @@ func Authenticate(encDict pdf.Dict, password string) ([]byte, error) {
 		return nil, errors.New("malformed /U or /UE in encryption dictionary")
 	}
 	pw := preparePassword(password)
+	hash := hash2B
+	if r == 5 {
+		// Extension Level 3 (Acrobat 9) used a single plain SHA-256.
+		hash = func(password, salt, extra []byte) []byte { return sha256sum(concat(password, salt, extra)) }
+	}
 
-	hash := hash2B(pw, U[32:40], nil)
-	if subtle.ConstantTimeCompare(hash, U[0:32]) == 1 {
-		interKey := hash2B(pw, U[40:48], nil)
+	hashU := hash(pw, U[32:40], nil)
+	if subtle.ConstantTimeCompare(hashU, U[0:32]) == 1 {
+		interKey := hash(pw, U[40:48], nil)
 		return aesCBCNoPadDecrypt(interKey, zeroIV(), UE), nil
 	}
 
 	if len(O) == 48 && len(OE) == 32 {
-		hashO := hash2B(pw, O[32:40], U)
+		hashO := hash(pw, O[32:40], U)
 		if subtle.ConstantTimeCompare(hashO, O[0:32]) == 1 {
-			interKeyO := hash2B(pw, O[40:48], U)
+			interKeyO := hash(pw, O[40:48], U)
 			return aesCBCNoPadDecrypt(interKeyO, zeroIV(), OE), nil
 		}
 	}
