@@ -27,6 +27,9 @@ type WriteOptions struct {
 	EncryptDict Dict
 }
 
+// maxObjectNumber is far above ISO 32000's suggested limit of 8,388,607.
+const maxObjectNumber = 50_000_000
+
 // Write re-serializes doc as a brand-new, classically-cross-referenced PDF
 // file, applying opts.Transform to every string/stream along the way.
 func Write(doc *Document, opts WriteOptions) ([]byte, error) {
@@ -79,6 +82,12 @@ func Write(doc *Document, opts WriteOptions) ([]byte, error) {
 			return nil, fmt.Errorf("pdf: object %d: %w", num, err)
 		}
 		objs = append(objs, outObj{num: num, gen: doc.GenOf(num), val: transformed})
+	}
+
+	// The xref table below has a line for every number up to the highest, so
+	// one absurd object number in a corrupt file would exhaust memory.
+	if maxNum > maxObjectNumber {
+		return nil, fmt.Errorf("pdf: object number %d is out of range", maxNum)
 	}
 
 	encryptRef := Ref{}

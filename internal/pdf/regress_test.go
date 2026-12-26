@@ -1,0 +1,142 @@
+package pdf
+
+import (
+	"bytes"
+	"compress/zlib"
+	"fmt"
+	"testing"
+	"time"
+)
+
+// buildPDF assembles a classic-xref PDF from object bodies; bodies[i] becomes
+// object i+1.
+func buildPDF(trailer string, bodies ...string) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	off := make([]int, len(bodies))
+	for i, body := range bodies {
+		off[i] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, body)
+	}
+	x := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(bodies)+1)
+	for _, o := range off {
+		fmt.Fprintf(&b, "%010d 00000 n \n", o)
+	}
+	fmt.Fprintf(&b, "trailer\n<</Size %d /Root 1 0 R %s>>\nstartxref\n%d\n%%%%EOF", len(bodies)+1, trailer, x)
+	return b.Bytes()
+}
+
+const (
+	catalog = "<</Type/Catalog/Pages 2 0 R>>"
+	pages   = "<</Type/Pages/Kids[]/Count 0>>"
+)
+
+func deflate(s string) string {
+	var b bytes.Buffer
+	w := zlib.NewWriter(&b)
+	w.Write([]byte(s))
+	w.Close()
+	return b.String()
+}
+
+// Malformed files must be reported as errors (or read as far as possible),
+// never crash or hang: one bad PDF would otherwise take down the whole batch.
+func TestMalformedInputDoesNotPanicOrHang(t *testing.T) {
+	xrefStream := func(dict, data string) []byte {
+		return []byte(fmt.Sprintf("%%PDF-1.7\n1 0 obj\n<</Type/XRef/Root 1 0 R %s/Length %d>>stream\n%s\nendstream\nendobj\nstartxref\n9\n%%%%EOF",
+			dict, len(data), data))
+	}
+	cases := map[string][]byte{
+		"negative length":    buildPDF("", catalog, pages, "<</A (endstream )/Length -13>>stream\nabc\nendstream"),
+		"overflowing length": buildPDF("", catalog, pages, "<</Length 99999999999999999999999>>stream\nabc\nendstream"),
+		"negative W":         xrefStream("/W[1 -1 1]/Size 5", "abcdefgh"),
+		"zero-width W":       xrefStream("/W[0 0 0]/Size 9000000000000000", "abcdefgh"),
+		"zero columns": xrefStream("/W[1 1 1]/Size 5/Filter/FlateDecode/DecodeParms<</Predictor 2/Columns 0>>",
+			deflate("abcdefgh")),
+		"negative columns": xrefStream("/W[1 1 1]/Size 5/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns -9>>",
+			deflate("abcdefgh")),
+		"huge columns": xrefStream("/W[1 1 1]/Size 5/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 4611686018427387904>>",
+			deflate("abcdefgh")),
+		"negative N": append(objStmPDF("/N -1/First 4", "4 0 <<>>"), ' '),
+		"huge N":     append(objStmPDF("/N 4611686018427387904/First 4", "4 0 <<>>"), ' '),
+	}
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan interface{}, 1)
+			go func() {
+				defer func() { done <- recover() }()
+				if doc, err := Parse(data); err == nil {
+					_, _ = Write(doc, WriteOptions{})
+				}
+			}()
+			select {
+			case p := <-done:
+				if p != nil {
+					t.Fatalf("panic: %v", p)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("hang")
+			}
+		})
+	}
+}
+
+// objStmPDF returns a PDF whose object 4 lives in object stream 3, with the
+// given extra dictionary entries and body for that stream.
+func objStmPDF(dict, body string) []byte {
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	var off [6]int
+	for i, o := range []string{catalog, pages,
+		fmt.Sprintf("<</Type/ObjStm%s/Length %d>>stream\n%s\nendstream", dict, len(body), body)} {
+		off[i+1] = b.Len()
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	off[5] = b.Len()
+	rec := []byte{0, 0, 0, 0}
+	for _, n := range []int{1, 2, 3} {
+		rec = append(rec, 1, byte(off[n]>>8), byte(off[n]), 0)
+	}
+	rec = append(rec, 2, 0, 3, 0)
+	rec = append(rec, 1, byte(off[5]>>8), byte(off[5]), 0)
+	fmt.Fprintf(&b, "5 0 obj\n<</Type/XRef/Root 1 0 R/Size 6/W[1 2 1]/Length %d>>stream\n%s\nendstream\nendobj\nstartxref\n%d\n%%%%EOF",
+		len(rec), rec, off[5])
+	return b.Bytes()
+}
+
+// Sanity check for the helper: a good object stream is flattened.
+func TestObjectStreamFlattened(t *testing.T) {
+	doc, err := Parse(objStmPDF("/N 1/First 4", "4 0 (hello)"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Write(doc, WriteOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte("4 0 obj\n<68656C6C6F>")) {
+		t.Fatalf("member lost:\n%s", out)
+	}
+}
+
+// An absurd object number must not make the writer pad the cross-reference
+// table with billions of free entries.
+func TestHugeObjectNumberIsRejected(t *testing.T) {
+	data := buildPDF("", catalog, pages)
+	data = bytes.Replace(data, []byte("trailer"), []byte("90000000000 1\n0000000009 00000 n \ntrailer"), 1)
+	doc, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := Write(doc, WriteOptions{}); done <- err }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer is padding the xref table")
+	}
+}

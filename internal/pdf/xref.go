@@ -164,6 +164,9 @@ func parseXrefStream(s *Stream, xref map[int]xrefEntry) (Dict, error) {
 	w := make([]int, 3)
 	for i := 0; i < 3; i++ {
 		n, _ := staticInt(wArr[i])
+		if n < 0 || n > len(raw) {
+			return nil, fmt.Errorf("pdf: xref stream has invalid /W")
+		}
 		w[i] = n
 	}
 	size, _ := staticInt(s.Dict["Size"])
@@ -178,6 +181,9 @@ func parseXrefStream(s *Stream, xref map[int]xrefEntry) (Dict, error) {
 	}
 
 	recLen := w[0] + w[1] + w[2]
+	if recLen == 0 {
+		return nil, fmt.Errorf("pdf: xref stream has invalid /W")
+	}
 	pos := 0
 	for si := 0; si+1 < len(index); si += 2 {
 		startNum := index[si]

@@ -329,7 +329,7 @@ func (p *parser) parseDictOrStream() (interface{}, error) {
 		dataStart := p.pos
 		length, ok := staticInt(d["Length"])
 		var dataEnd int
-		if ok && dataStart+length <= len(p.data) {
+		if ok && length >= 0 && length <= len(p.data)-dataStart {
 			dataEnd = dataStart + length
 			// Sanity-check: "endstream" should appear shortly after.
 			probe := parser{data: p.data, pos: dataEnd}

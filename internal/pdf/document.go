@@ -203,7 +203,7 @@ func (d *Document) decodeObjStream(streamNum int) map[int]interface{} {
 
 	hp := &parser{data: raw, pos: 0}
 	type pair struct{ num, off int }
-	pairs := make([]pair, 0, n)
+	var pairs []pair
 	for i := 0; i < n; i++ {
 		hp.skipWhitespaceAndComments()
 		numVal, _, err := hp.scanNumber()

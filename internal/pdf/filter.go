@@ -71,13 +71,21 @@ func decodeParms(v interface{}, n int) []Dict {
 	return out
 }
 
+// maxStructureBytes bounds how far an xref or object stream may expand. Real
+// ones are a few megabytes at most; the cap stops a small hostile file from
+// inflating to fill memory.
+const maxStructureBytes = 256 << 20
+
 func flateDecode(data []byte) ([]byte, error) {
 	r, err := zlib.NewReader(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("pdf: flate decode: %w", err)
 	}
 	defer r.Close()
-	out, err := io.ReadAll(r)
+	out, err := io.ReadAll(io.LimitReader(r, maxStructureBytes+1))
+	if len(out) > maxStructureBytes {
+		return nil, fmt.Errorf("pdf: flate decode: stream expands beyond %d bytes", maxStructureBytes)
+	}
 	if err != nil && len(out) == 0 {
 		return nil, fmt.Errorf("pdf: flate decode: %w", err)
 	}
@@ -96,6 +104,11 @@ func applyPredictor(data []byte, parms Dict) []byte {
 	columns := dictInt(parms, "Columns", 1)
 	colors := dictInt(parms, "Colors", 1)
 	bpc := dictInt(parms, "BitsPerComponent", 8)
+	// These come from the file. Reject values that make no sense or describe
+	// a row longer than the data, before they reach the arithmetic below.
+	if colors < 1 || colors > 32 || bpc < 1 || bpc > 32 || columns < 1 || columns > 8*len(data) {
+		return nil
+	}
 	bytesPerPixel := (colors*bpc + 7) / 8
 	if bytesPerPixel < 1 {
 		bytesPerPixel = 1
