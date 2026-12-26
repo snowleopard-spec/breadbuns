@@ -47,6 +47,10 @@ There are no flags or arguments. The program runs a fixed sequence:
    prompt when every listed file is like that.
 5. Per-file results: succeeded, failed with a reason, and, for decrypts, which files needed no password and any integrity warnings.
 
+The exit status is 1 if any file failed or the run stopped with an error, and 0
+otherwise, including when you cancel or no file matched. PDFs skipped as
+unreadable do not count as failures.
+
 Encrypting copies `report.pdf` to `report_locked.pdf` and leaves the original
 untouched. Decrypting replaces the file in place via a temp file and rename,
 so a failed decrypt never leaves a half-written file. An unlock has no undo.

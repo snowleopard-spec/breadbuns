@@ -27,10 +27,16 @@ const version = "1.3"
 
 func main() {
 	if err := run(); err != nil {
-		fmt.Fprintln(os.Stderr, "breadbuns:", err)
+		if err != errFilesFailed { // already listed in the results
+			fmt.Fprintln(os.Stderr, "breadbuns:", err)
+		}
 		os.Exit(1)
 	}
 }
+
+// errFilesFailed makes the exit status 1 after a batch in which any file
+// failed.
+var errFilesFailed = errors.New("some files failed")
 
 func run() error {
 	reader := bufio.NewReader(os.Stdin)
@@ -200,6 +206,9 @@ func processFiles(folder, mode string, candidates []string, password string, noP
 		for _, n := range warnings {
 			fmt.Println("  -", n)
 		}
+	}
+	if len(failed) > 0 {
+		return errFilesFailed
 	}
 	return nil
 }

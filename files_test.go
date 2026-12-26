@@ -122,11 +122,16 @@ func TestRestrictionOnlyFileNeedsNoPassword(t *testing.T) {
 			}
 			return doc.IsEncrypted()
 		}
-		processFiles(dir, "decrypt", []string{"free.pdf", "locked.pdf"}, "wrong", noPassword)
+		// Any failure in the batch must be reported to main for the exit status.
+		if err := processFiles(dir, "decrypt", []string{"free.pdf", "locked.pdf"}, "wrong", noPassword); err != errFilesFailed {
+			t.Fatalf("%s: got %v, want errFilesFailed", bits, err)
+		}
 		if encrypted("free.pdf") || !encrypted("locked.pdf") {
 			t.Fatalf("%s: want only free.pdf unlocked", bits)
 		}
-		processFiles(dir, "decrypt", []string{"locked.pdf"}, "upw", noPassword)
+		if err := processFiles(dir, "decrypt", []string{"locked.pdf"}, "upw", noPassword); err != nil {
+			t.Fatalf("%s: %v", bits, err)
+		}
 		if encrypted("locked.pdf") {
 			t.Fatalf("%s: locked.pdf not unlocked with its password", bits)
 		}
