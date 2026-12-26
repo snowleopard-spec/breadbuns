@@ -333,8 +333,11 @@ go test ./...
 |---|---|
 | `internal/pdf/roundtrip_test.go` | Encrypt then decrypt reproduces every stream byte; wrong password is rejected; if `qpdf` is installed, it reports R = 6, decrypts the file itself, and rejects a wrong password. |
 | `internal/pdf/hostile_test.go` | 100,000 nested brackets return `errTooDeep`; 50 levels still parse; out-of-range xref offsets resolve to nil. |
-| `internal/pdfcrypt/standard_test.go` | `VerifyPerms` accepts a fresh dictionary and rejects a flipped ciphertext byte, an altered `/P`, an altered `/EncryptMetadata`, and a missing block. |
+| `internal/pdfcrypt/standard_test.go` | `VerifyPerms` accepts a fresh dictionary and rejects a flipped ciphertext byte, an altered `/P`, an altered `/EncryptMetadata`, and a missing block. Equivalent spellings of an accented password open the same file, and files locked without normalization still open. |
 | `main_test.go` | `encryptFile` leaves the original byte-identical, produces an encrypted `_locked` copy, a wrong-password decrypt leaves it encrypted, the right password unlocks it. |
+| `files_test.go` | A failed encrypt keeps an earlier `_locked` copy; an unlock keeps permissions and follows symlinks; restriction-only PDFs unlock without a password; a failed file is reported for the exit status. |
+| `internal/pdf/regress_test.go` | Malformed numbers and streams neither panic nor hang; unreadable content that the document uses is an error; indirect lengths, deleted objects and signature contents are handled correctly. |
+| `internal/browse/browse_test.go` | A folder list longer than the terminal scrolls with the highlighted line in view. |
 | `legacy_test.go` | With `qpdf`, encrypts the sample as RC4-40 (R2), RC4-128 (R3 and R4), AES-128 (R4) and AES-128 with object streams and cleartext metadata; each unlocks with the user password and with the owner password, rejects a wrong one, passes `qpdf --check`, and has every stream byte-identical to qpdf's own decryption. |
 | `acrobat_test.go` | The Acrobat fixture (linearized, object streams, padded `/U`) unlocks with its page tree intact, re-locks, unlocks again, and passes `qpdf --check` with three pages. The qpdf cleartext-metadata fixture unlocks with its XMP stream readable. |
 
@@ -357,3 +360,10 @@ install it with `brew install qpdf` for the independent validation.
   V2/R3) and V4/R4 crypt filters (RC4 or AES-128), by user or owner
   password. `pdf.Transform` now receives the object reference and a
   stream flag for per-object keys. Locking still writes AES-256 only.
+- **Unreleased** Output is written atomically and keeps file permissions.
+  Files with unreadable content fail instead of being rewritten without it.
+  Malformed files no longer crash or hang a batch. Indirect stream lengths,
+  deleted objects, signature contents and AES-256 revision 5 are handled
+  correctly. Passwords are normalized (SASLprep). Restriction-only PDFs unlock
+  without a password. The folder list scrolls. The exit status is 1 if any
+  file failed. Lower memory use.

@@ -85,7 +85,7 @@
   <div class="subtitle">A command-line tool that locks and unlocks PDF files with Adobe's own native password protection, no Adobe software required to create the lock.</div>
 </div>
 <div class="meta">
-<b>2026-09-19, version 1.2.</b> Covers the current build of breadbuns in <code>/Users/wessch/Projects/Stack/breadbuns</code>. Written for someone running the compiled <code>breadbuns</code> binary from a terminal on macOS; no prior command-line experience assumed beyond opening the Terminal app. Does not cover the Go source code itself or how the encryption is implemented internally.
+<b>2026-12-26, version 1.3.</b> Covers the current build of breadbuns in <code>/Users/wessch/Projects/Stack/breadbuns</code>. Written for someone running the compiled <code>breadbuns</code> binary from a terminal on macOS; no prior command-line experience assumed beyond opening the Terminal app. Does not cover the Go source code itself or how the encryption is implemented internally.
 </div>
 
 <div class="question">
@@ -97,7 +97,7 @@
 <p><b class="lead">Encrypting makes a copy.</b> When you lock <code>report.pdf</code>, breadbuns leaves the original exactly as it was and creates a new file, <code>report_locked.pdf</code>, which is the password-protected one. If <code>report_locked.pdf</code> already exists from an earlier run, a fresh encryption overwrites it. The unlocked original is never deleted, so you always have an unlocked copy sitting next to the locked one unless you remove it yourself.</p>
 <p><b class="lead">Decrypting works in place.</b> There is no copy involved in reverse: breadbuns removes the password from the file itself, in place, once you give the correct password. There is no "original" kept aside for a decrypt, since the encrypted file <i>is</i> the file being worked on.</p>
 
-<div class="indicators"><b>Where it fits</b> &nbsp;Use breadbuns when you need to send a batch of PDFs somewhere and want them to require a password to open, or when you have locked PDFs (your own, or AES-256 ones from Acrobat) and know the password but want it removed. It is not a general PDF editor, viewer, or a way to add watermarks, permissions, or redactions.</div>
+<div class="indicators"><b>Where it fits</b> &nbsp;Use breadbuns when you need to send a batch of PDFs somewhere and want them to require a password to open, or when you have locked PDFs (your own, or ones made by Acrobat and other tools) and know the password but want it removed. It is not a general PDF editor, viewer, or a way to add watermarks, permissions, or redactions.</div>
 
 <h2>Starting the program</h2>
 <p><b class="lead">Open a terminal.</b> On a Mac, open the Terminal app (or iTerm, if that is what you use). breadbuns is a text-based program that reads your keyboard directly, so it needs to run in a real terminal window, not through a script that feeds it text from a file.</p>
@@ -108,7 +108,7 @@
 <h2><span class="num">Step 1</span> Choosing a folder</h2>
 <div class="chunk">
 <p><b class="lead">The folder browser.</b> Instead of typing a path, breadbuns opens a full-screen list of the folder you started in, with its subfolders listed below it. This replaces having to remember or type <code>cd</code> commands.</p>
-<div class="indicators"><b>Controls</b> &nbsp;Up and down arrow keys (or <code>j</code>/<code>k</code>) move the highlighted line. Enter opens a highlighted subfolder, or, if <code>[ Use this folder ]</code> is highlighted, selects the folder you are currently viewing. Backspace moves up to the parent folder. The <code>~</code> key jumps straight to your home folder. <code>q</code> or <code>Esc</code> cancels and quits the program entirely.</div>
+<div class="indicators"><b>Controls</b> &nbsp;Up and down arrow keys (or <code>j</code>/<code>k</code>) move the highlighted line. Enter opens a highlighted subfolder, or, if <code>[ Use this folder ]</code> is highlighted, selects the folder you are currently viewing. Backspace moves up to the parent folder. A list longer than the window scrolls as you move. The <code>~</code> key jumps straight to your home folder. <code>q</code> or <code>Esc</code> cancels and quits the program entirely.</div>
 </div>
 <div class="chunk">
 <p><b class="lead">Confirming the choice.</b> Once you press enter on <code>[ Use this folder ]</code>, breadbuns prints the folder path back to you and asks <i>"Use this folder? [Y/n]"</i>. Pressing return alone accepts it, since capital <code>Y</code> is the default. Typing <code>n</code> sends you back into the browser to pick again.</p>
@@ -118,7 +118,7 @@
 <p><b class="lead">The menu.</b> Next, breadbuns asks what you want to do, with a short numbered menu: <code>1</code> to encrypt, <code>2</code> to decrypt, or <code>q</code> to quit without doing anything. Type the number and press return.</p>
 
 <h2><span class="num">Step 3</span> Reviewing the file count</h2>
-<p><b class="lead">What gets counted.</b> breadbuns scans every <code>.pdf</code> file directly inside the folder you chose (it does not look inside subfolders) and works out which ones are relevant to the job you picked. For encrypting, that means unlocked PDFs that are not already named with a <code>_locked</code> suffix. For decrypting, it means any PDF that is actually password-protected right now, regardless of its filename.</p>
+<p><b class="lead">What gets counted.</b> breadbuns scans every <code>.pdf</code> file directly inside the folder you chose (it does not look inside subfolders) and works out which ones are relevant to the job you picked. For encrypting, that means unlocked PDFs that are not already named with a <code>_locked</code> suffix. For decrypting, it means any PDF that is actually protected right now, regardless of its filename. That includes PDFs that open without a password but block things like printing or copying.</p>
 <p><b class="lead">The list you see.</b> It then prints how many files matched and lists every one of them by name, so you can check the right files are about to be touched before anything happens. If any PDF in the folder could not be read at all (for instance, a corrupted file), it is listed separately as skipped rather than silently ignored.</p>
 <div class="indicators"><b>Nothing to do</b> &nbsp;If no files match, breadbuns says so and stops there. Nothing is written to disk in that case.</div>
 
@@ -127,19 +127,22 @@
 <p><b class="lead">Last chance to back out.</b> breadbuns asks <i>"Proceed with encrypting/decrypting these N file(s)? [Y/n]"</i> before it touches anything. Answering <code>n</code> cancels the whole run with no changes made.</p>
 </div>
 <div class="chunk">
-<p><b class="lead">One password, whole batch.</b> After confirming, you are asked for a password once, and it is typed without echoing to the screen, the same way a login prompt hides your typing. That single password is used for every file in the batch: every file you are encrypting in this run gets locked with it, and every file you are decrypting in this run must already be protected with it.</p>
+<p><b class="lead">One password, whole batch.</b> After confirming, you are asked for a password once, and it is typed without echoing to the screen, the same way a login prompt hides your typing. That single password is used for every file in the batch: every file you are encrypting in this run gets locked with it, and every file you are decrypting in this run must already be protected with it. Pressing return without typing anything cancels the run with no changes made.</p>
+<div class="indicators"><b>Decrypting only</b> &nbsp;Some PDFs open without a password and only carry restrictions, for example on printing or copying. breadbuns removes those restrictions without needing a password, and if every file in the list is like that it does not ask for one.</div>
 <div class="indicators"><b>Encrypting only</b> &nbsp;When locking files, you are asked to type the password a second time to confirm it. If the two entries do not match, breadbuns stops and asks you to run it again rather than risk locking files with a password you did not mean to set.</div>
 </div>
 
 <h2><span class="num">Step 5</span> Reading the results</h2>
-<p><b class="lead">The report.</b> Once processing finishes, breadbuns prints a one-line summary: how many files succeeded and how many failed. Below that, it lists the succeeded files by name (for an encryption run, this is the new <code>_locked.pdf</code> name), and, separately, any failures with a short reason next to each one, such as an incorrect password for a specific file during a decrypt run.</p>
-<p><b class="lead">Warnings.</b> A decrypt run may end with a third list headed <i>Warnings</i>. A file listed there <em>was</em> unlocked and is fine to use, but its lock settings did not pass an integrity check: the sealed record of the file's permissions, written when it was locked, no longer matches what the file claims. That usually means the file was edited by hand or by a tool that does not follow the PDF standard closely, not that the password was wrong. Treat it as information, not as a failure.</p>
+<p><b class="lead">The report.</b> Once processing finishes, breadbuns prints a one-line summary: how many files succeeded and how many failed. Below that, it lists the succeeded files by name (for an encryption run, this is the new <code>_locked.pdf</code> name), and, separately, any failures with a short reason next to each one, such as an incorrect password for a specific file during a decrypt run. Files that needed no password also appear in their own list, headed <i>Unlocked without a password</i>.</p>
+<p><b class="lead">Damaged files.</b> If breadbuns cannot read part of a PDF that the document uses, it reports that file as failed and writes nothing, rather than producing a copy with content missing. When decrypting, your original stays as it was.</p>
+<p><b class="lead">Warnings.</b> A decrypt run may end with a list headed <i>Warnings</i>. A file listed there <em>was</em> unlocked and is fine to use, but its lock settings did not pass an integrity check: the sealed record of the file's permissions, written when it was locked, no longer matches what the file claims. That usually means the file was edited by hand or by a tool that does not follow the PDF standard closely, not that the password was wrong. Treat it as information, not as a failure.</p>
 <p><b class="lead">Partial success is normal.</b> A batch is not all-or-nothing: if nine files lock correctly and one fails because it turned out to already be encrypted by something else, breadbuns still completes the other nine and reports the tenth as a failure rather than stopping the whole run.</p>
+<p><b class="lead">For scripts and shell prompts.</b> The program's exit status is 1 if any file failed or the run stopped with an error, and 0 otherwise, including when you cancel. PDFs skipped as unreadable do not count as failures.</p>
 
 <div class="counter">
 <h2>Limitations worth knowing before you rely on this</h2>
 <p><b class="lead">PDF files only.</b> breadbuns only understands PDF. Other Adobe file types such as Photoshop or InDesign documents are not supported and will not appear in any file count.</p>
-<p><b class="lead">It unlocks modern locks only.</b> Decrypting works on any PDF protected with AES-256, which is what breadbuns itself writes and what Adobe Acrobat produces when the compatibility setting is "Acrobat X and later". Files locked with the older RC4 or AES-128 methods (Acrobat's "Acrobat 7" and earlier settings, and many older tools) are recognised but not supported: they are reported as a failure with an "unsupported encryption" reason rather than opened.</p>
+<p><b class="lead">Password locks only.</b> Decrypting works on PDFs locked with a password using AES-256, which is what breadbuns itself writes and what current versions of Adobe Acrobat produce, or the older AES-128 and RC4 methods still used by many invoicing and reporting tools. Files locked in other ways, such as with a certificate or a rights-management server, are reported as a failure with an "unsupported security handler" reason. Encrypting always uses AES-256.</p>
 <p><b class="lead">There is no password recovery.</b> The password is not stored anywhere by breadbuns, in the file or otherwise. If you lock a file and forget the password, there is no way to recover it, from breadbuns or from Adobe. Treat the password the same way you would treat any password you cannot afford to lose.</p>
 <p><b class="lead">Top-level folder only.</b> Only PDFs sitting directly inside the folder you select are processed; PDFs inside subfolders of that folder are left alone and not counted either way.</p>
 <p><b class="lead">Needs a real terminal window.</b> Because the folder browser reads arrow-key presses directly, breadbuns cannot be driven by piping text into it or by calling it from a script that is not itself running in an interactive terminal.</p>
@@ -147,6 +150,6 @@
 
 <div class="flagnote"><b>If something looks wrong.</b> If a file you expected to see in the count is missing, check whether it is already named <code>_locked</code>, already password-protected, or sitting in a subfolder rather than the chosen folder directly, since all three are handled by design rather than by accident.</div>
 
-<div class="footer-line">breadbuns 1.2 · PDF lock/unlock CLI · 2026-09-19 · covers day-to-day use only, not the source code or build process.</div>
+<div class="footer-line">breadbuns 1.3 · PDF lock/unlock CLI · 2026-12-26 · covers day-to-day use only, not the source code or build process.</div>
 </body>
 </html>
