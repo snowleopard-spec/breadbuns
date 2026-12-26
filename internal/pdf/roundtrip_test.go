@@ -33,7 +33,7 @@ func encrypt(t *testing.T, original []byte, password string) []byte {
 	}
 	encDict := pdfcrypt.BuildEncryptDict(password, fileKey)
 	out, err := pdf.Write(doc, pdf.WriteOptions{
-		Transform:   func(b []byte) ([]byte, error) { return pdfcrypt.EncryptData(fileKey, b) },
+		Transform:   func(_ pdf.Ref, _ bool, b []byte) ([]byte, error) { return pdfcrypt.EncryptData(fileKey, b) },
 		EncryptDict: encDict,
 	})
 	if err != nil {
@@ -56,7 +56,7 @@ func decrypt(t *testing.T, encrypted []byte, password string) []byte {
 	if err != nil {
 		t.Fatalf("authenticate: %v", err)
 	}
-	fn := func(b []byte) ([]byte, error) { return pdfcrypt.DecryptData(fileKey, b) }
+	fn := func(_ pdf.Ref, _ bool, b []byte) ([]byte, error) { return pdfcrypt.DecryptData(fileKey, b) }
 	doc.SetStreamDecryptor(fn)
 	out, err := pdf.Write(doc, pdf.WriteOptions{Transform: fn})
 	if err != nil {

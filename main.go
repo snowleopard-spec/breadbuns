@@ -20,7 +20,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "1.2"
+const version = "1.3"
 
 func main() {
 	if err := run(); err != nil {
@@ -306,7 +306,7 @@ func encryptFile(src, password string) error {
 	encDict := pdfcrypt.BuildEncryptDict(password, fileKey)
 
 	out, err := pdf.Write(doc, pdf.WriteOptions{
-		Transform:   func(b []byte) ([]byte, error) { return pdfcrypt.EncryptData(fileKey, b) },
+		Transform:   func(_ pdf.Ref, _ bool, b []byte) ([]byte, error) { return pdfcrypt.EncryptData(fileKey, b) },
 		EncryptDict: encDict,
 	})
 	if err != nil {
@@ -333,14 +333,10 @@ func decryptFile(src, password string) (warning string, err error) {
 		return "", errors.New("file is not encrypted")
 	}
 
-	fileKey, err := pdfcrypt.Authenticate(encDict, password)
+	decrypt, warning, err := pdfcrypt.Unlock(encDict, trailerID(doc), password)
 	if err != nil {
 		return "", err
 	}
-	if perr := pdfcrypt.VerifyPerms(encDict, fileKey); perr != nil {
-		warning = perr.Error()
-	}
-	decrypt := func(b []byte) ([]byte, error) { return pdfcrypt.DecryptData(fileKey, b) }
 	// Object streams (used by Acrobat and most modern writers) are
 	// encrypted as a whole; the parser needs the key to read their members.
 	doc.SetStreamDecryptor(decrypt)
@@ -359,4 +355,15 @@ func decryptFile(src, password string) (warning string, err error) {
 		return "", fmt.Errorf("replacing original: %w", err)
 	}
 	return warning, nil
+}
+
+// trailerID returns the first element of the trailer's /ID array, which the
+// RC4 and AES-128 key derivation mixes in (nil if absent).
+func trailerID(doc *pdf.Document) []byte {
+	arr, _ := doc.Resolve(doc.Trailer()["ID"]).(pdf.Array)
+	if len(arr) == 0 {
+		return nil
+	}
+	s, _ := doc.Resolve(arr[0]).(pdf.String)
+	return s.Bytes
 }

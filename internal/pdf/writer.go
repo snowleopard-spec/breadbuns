@@ -10,7 +10,11 @@ import (
 
 // Transform is applied to the raw bytes of every string and every stream's
 // data while rewriting a document (used to encrypt or decrypt content).
-type Transform func(data []byte) ([]byte, error)
+// ref names the indirect object the data belongs to (the legacy RC4 and
+// AES-128 handlers derive a per-object key from it) and stream reports
+// whether data is a stream body rather than a string (V4 files can use
+// different crypt filters for the two).
+type Transform func(ref Ref, stream bool, data []byte) ([]byte, error)
 
 // WriteOptions controls how Write re-serializes a document.
 type WriteOptions struct {
@@ -70,7 +74,7 @@ func Write(doc *Document, opts WriteOptions) ([]byte, error) {
 		if fn != nil && doc.IsEncrypted() && doc.InObjectStream(num) {
 			fn = nil
 		}
-		transformed, err := transformObject(cloned, fn, skipStreamData)
+		transformed, err := transformObject(cloned, Ref{Num: num, Gen: doc.GenOf(num)}, fn, skipStreamData)
 		if err != nil {
 			return nil, fmt.Errorf("pdf: object %d: %w", num, err)
 		}
@@ -174,11 +178,11 @@ func randomBytes(n int) []byte {
 // transformObject applies fn to every string and stream body within obj.
 // skipStreamData, if non-nil, exempts a stream's *data* (never its
 // dictionary's strings) from the transform.
-func transformObject(obj interface{}, fn Transform, skipStreamData func(*Stream) bool) (interface{}, error) {
+func transformObject(obj interface{}, ref Ref, fn Transform, skipStreamData func(*Stream) bool) (interface{}, error) {
 	switch v := obj.(type) {
 	case Array:
 		for i, e := range v {
-			t, err := transformObject(e, fn, skipStreamData)
+			t, err := transformObject(e, ref, fn, skipStreamData)
 			if err != nil {
 				return nil, err
 			}
@@ -187,7 +191,7 @@ func transformObject(obj interface{}, fn Transform, skipStreamData func(*Stream)
 		return v, nil
 	case Dict:
 		for k, e := range v {
-			t, err := transformObject(e, fn, skipStreamData)
+			t, err := transformObject(e, ref, fn, skipStreamData)
 			if err != nil {
 				return nil, err
 			}
@@ -195,14 +199,14 @@ func transformObject(obj interface{}, fn Transform, skipStreamData func(*Stream)
 		}
 		return v, nil
 	case *Stream:
-		if _, err := transformObject(v.Dict, fn, skipStreamData); err != nil {
+		if _, err := transformObject(v.Dict, ref, fn, skipStreamData); err != nil {
 			return nil, err
 		}
 		if fn != nil && skipStreamData != nil && skipStreamData(v) {
 			fn = nil
 		}
 		if fn != nil {
-			data, err := fn(v.Data)
+			data, err := fn(ref, true, v.Data)
 			if err != nil {
 				return nil, err
 			}
@@ -214,7 +218,7 @@ func transformObject(obj interface{}, fn Transform, skipStreamData func(*Stream)
 		if fn == nil {
 			return v, nil
 		}
-		b, err := fn(v.Bytes)
+		b, err := fn(ref, false, v.Bytes)
 		if err != nil {
 			return nil, err
 		}

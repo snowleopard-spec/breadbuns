@@ -4,10 +4,12 @@ A single-binary, interactive Go CLI that locks and unlocks every PDF in a folder
 using Adobe's native password protection, the ISO 32000-2 AES-256 Standard
 Security Handler. A file locked by breadbuns opens in Acrobat, Preview or any
 other reader with that reader's own password prompt, and breadbuns can remove
-the password again from its own files and from AES-256 files produced by
-Acrobat, qpdf and similar tools. No Adobe software is involved at any point.
+the password again from its own files and from password-protected PDFs made
+by other tools: AES-256 (Acrobat, qpdf) and the older RC4 40/128-bit and
+AES-128 schemes still used by invoicing and reporting software such as iText.
+Locking always uses AES-256. No Adobe software is involved at any point.
 
-Version 1.2. See `breadbuns-user-manual.pdf` for the end-user walkthrough;
+Version 1.3. See `breadbuns-user-manual.pdf` for the end-user walkthrough;
 this file covers what the manual deliberately leaves out: the source, the
 architecture, and the edge cases the code handles.
 
@@ -60,10 +62,12 @@ internal/pdf/               minimal PDF object model, parser and writer
   filter.go                 FlateDecode and PNG/TIFF predictors for structure
   document.go               Document: object lookup, object streams, AllObjects
   writer.go                 re-serialization with a per-object Transform hook
-internal/pdfcrypt/          ISO 32000-2 Standard Security Handler, revision 6
+internal/pdfcrypt/          ISO 32000 Standard Security Handler (R6 write; R2-R6 read)
   hash.go                   Algorithm 2.B hardened hash and raw AES-CBC helpers
   standard.go               /Encrypt dictionary build, Authenticate, VerifyPerms
   aes.go                    content encryption (AESV3), PKCS7, ECB for /Perms
+  legacy.go                 R2-R4 read side: RC4 / AES-128 keys, Algorithms 1-7
+  unlock.go                 Unlock: picks the revision, returns a decrypt Transform
 ```
 
 The two internal packages are deliberately layered. `pdf` knows nothing about
@@ -208,7 +212,8 @@ of the final hash are the result.
   key salt. The same password fills both roles: breadbuns has no separate
   owner concept. `/P` is -4 (all permissions granted), and `/Perms` seals
   those bits.
-- `Authenticate` refuses anything but V5 with R5 or R6, tries the user
+- `Authenticate` handles V5 with R5 or R6 only (`Unlock` routes older
+  revisions to `legacy.go`), tries the user
   password path first, then the owner path, using constant-time comparison,
   and returns the recovered 32-byte file key or `ErrIncorrectPassword`.
 - `VerifyPerms` decrypts the 16-byte `/Perms` block with the file key in AES
@@ -221,6 +226,22 @@ Content encryption for the AESV3 crypt filter: a random 16-byte IV followed by
 AES-256-CBC ciphertext with PKCS7 padding, keyed directly with the file key.
 `DecryptData` validates length and padding. Empty input maps to empty output
 in both directions. The ECB helpers exist only for the `/Perms` block.
+
+### `internal/pdfcrypt/legacy.go` and `unlock.go`
+
+Read-only support for the pre-AES-256 revisions (ISO 32000-1 §7.6.3–7.6.4):
+V1/R2 (RC4 40-bit), V2/R3 (RC4 up to 128-bit) and V4/R4 (crypt filters `V2`
+= RC4 or `AESV2` = AES-128, chosen separately for strings via `/StrF` and
+streams via `/StmF`). The file key comes from Algorithm 2 (MD5 of the padded
+password, `/O`, `/P`, the first trailer `/ID`, 50 extra rounds for R3+);
+the user password is checked with Algorithms 4–6 and the owner password with
+Algorithm 7, which recovers the user password from `/O`. Each object then
+gets its own key (Algorithm 1: MD5 of file key, object and generation number,
+plus `sAlT` for AES), which is why the `pdf.Transform` hook receives the
+object reference and whether the data is a stream. Passwords are tried as
+UTF-8 and, if non-ASCII, also as Latin-1 (these revisions expect
+PDFDocEncoding). `Unlock` is the single entry point `main.go` calls for every
+revision; the unlocked file has no restrictions, whichever password was given.
 
 ## Special handling
 
@@ -272,9 +293,9 @@ was asked to unlock, which failed twice before version 1.2.
 
 ## Limitations
 
-- **AES-256 only.** RC4 and AES-128 files (Acrobat's "Acrobat 7 and earlier"
-  compatibility settings) are recognised and reported as unsupported, never
-  opened. This buys one uniform code path.
+- **Locks with AES-256 only.** RC4 and AES-128 files can be unlocked but
+  breadbuns never writes them. Non-password security handlers (certificate,
+  Adobe LiveCycle rights management) are reported as unsupported.
 - **One password, full permissions.** There is no owner-versus-user
   distinction and no way to restrict printing or copying.
 - **Structural streams must be FlateDecode.** Xref and object streams using
@@ -294,6 +315,7 @@ go test ./...
 | `internal/pdf/hostile_test.go` | 100,000 nested brackets return `errTooDeep`; 50 levels still parse; out-of-range xref offsets resolve to nil. |
 | `internal/pdfcrypt/standard_test.go` | `VerifyPerms` accepts a fresh dictionary and rejects a flipped ciphertext byte, an altered `/P`, an altered `/EncryptMetadata`, and a missing block. |
 | `main_test.go` | `encryptFile` leaves the original byte-identical, produces an encrypted `_locked` copy, a wrong-password decrypt leaves it encrypted, the right password unlocks it. |
+| `legacy_test.go` | With `qpdf`, encrypts the sample as RC4-40 (R2), RC4-128 (R3 and R4), AES-128 (R4) and AES-128 with object streams and cleartext metadata; each unlocks with the user password and with the owner password, rejects a wrong one, passes `qpdf --check`, and has every stream byte-identical to qpdf's own decryption. |
 | `acrobat_test.go` | The Acrobat fixture (linearized, object streams, padded `/U`) unlocks with its page tree intact, re-locks, unlocks again, and passes `qpdf --check` with three pages. The qpdf cleartext-metadata fixture unlocks with its XMP stream readable. |
 
 `testdata/` holds three fixtures: `sample.pdf` (plain), `acrobat_aes256.pdf`
@@ -311,3 +333,7 @@ install it with `brew install qpdf` for the independent validation.
   and the Identity crypt filter honoured.
 - **1.2 (2026-09-19)** Hardening: `/Perms` verified on unlock with a warning
   on mismatch, parser nesting capped, xref offsets bounds-checked.
+- **1.3 (2026-12-26)** Unlock legacy encryption: RC4 40/128-bit (V1/R2,
+  V2/R3) and V4/R4 crypt filters (RC4 or AES-128), by user or owner
+  password. `pdf.Transform` now receives the object reference and a
+  stream flag for per-object keys. Locking still writes AES-256 only.

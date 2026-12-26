@@ -179,7 +179,7 @@ func (d *Document) decodeObjStream(streamNum int) map[int]interface{} {
 		return out
 	}
 	p := &parser{data: d.data, pos: int(entry.offset)}
-	_, _, obj, err := p.parseIndirectObject()
+	objNum, objGen, obj, err := p.parseIndirectObject()
 	if err != nil {
 		return out
 	}
@@ -188,7 +188,7 @@ func (d *Document) decodeObjStream(streamNum int) map[int]interface{} {
 		return out
 	}
 	if d.streamDecrypt != nil {
-		plain, err := d.streamDecrypt(s.Data)
+		plain, err := d.streamDecrypt(Ref{Num: objNum, Gen: objGen}, true, s.Data)
 		if err != nil {
 			return out
 		}
