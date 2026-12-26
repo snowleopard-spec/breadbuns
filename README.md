@@ -42,9 +42,10 @@ There are no flags or arguments. The program runs a fixed sequence:
    `/Encrypt` entry. Unreadable PDFs are reported separately, never silently
    dropped. Only the top level of the folder is scanned.
 4. Confirmation, then one password for the whole batch (typed twice when
-   encrypting).
-5. Per-file results: succeeded, failed with a reason, and, for decrypts, any
-   integrity warnings.
+   encrypting; an empty entry cancels). Decrypt mode does not need it for PDFs
+   that open without a password and only carry restrictions, and skips the
+   prompt when every listed file is like that.
+5. Per-file results: succeeded, failed with a reason, and, for decrypts, which files needed no password and any integrity warnings.
 
 Encrypting copies `report.pdf` to `report_locked.pdf` and leaves the original
 untouched. Decrypting replaces the file in place via a temp file and rename,

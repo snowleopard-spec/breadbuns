@@ -2,8 +2,11 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"breadbuns/internal/pdf"
 )
 
 func sampleIn(t *testing.T, name string, mode os.FileMode) string {
@@ -84,5 +87,48 @@ func TestDecryptThroughSymlink(t *testing.T) {
 	}
 	if st, err := os.Lstat(link); err != nil || st.Mode()&os.ModeSymlink == 0 {
 		t.Fatalf("link was replaced (%v, %v)", st, err)
+	}
+}
+
+// A batch mixing a restriction-only file with one that needs a password: the
+// first unlocks by itself, the second still depends on the password given.
+func TestRestrictionOnlyFileNeedsNoPassword(t *testing.T) {
+	qpdfPath, err := exec.LookPath("qpdf")
+	if err != nil {
+		t.Skip("qpdf not installed; the fixtures are generated with it")
+	}
+	for _, bits := range []string{"128", "256"} {
+		dir := t.TempDir()
+		noPassword := map[string]bool{}
+		for name, userPw := range map[string]string{"free.pdf": "", "locked.pdf": "upw"} {
+			p := filepath.Join(dir, name)
+			if out, err := exec.Command(qpdfPath, "--allow-weak-crypto", "--encrypt", userPw, "opw", bits, "--print=none", "--",
+				filepath.Join("testdata", "sample.pdf"), p).CombinedOutput(); err != nil {
+				t.Fatalf("qpdf encrypt: %v\n%s", err, out)
+			}
+			doc, err := pdf.Load(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			noPassword[name] = opensWithoutPassword(doc)
+		}
+		if !noPassword["free.pdf"] || noPassword["locked.pdf"] {
+			t.Fatalf("%s: wrong detection: %v", bits, noPassword)
+		}
+		encrypted := func(name string) bool {
+			doc, err := pdf.Load(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return doc.IsEncrypted()
+		}
+		processFiles(dir, "decrypt", []string{"free.pdf", "locked.pdf"}, "wrong", noPassword)
+		if encrypted("free.pdf") || !encrypted("locked.pdf") {
+			t.Fatalf("%s: want only free.pdf unlocked", bits)
+		}
+		processFiles(dir, "decrypt", []string{"locked.pdf"}, "upw", noPassword)
+		if encrypted("locked.pdf") {
+			t.Fatalf("%s: locked.pdf not unlocked with its password", bits)
+		}
 	}
 }

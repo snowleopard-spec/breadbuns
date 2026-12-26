@@ -76,6 +76,9 @@ func run() error {
 	}
 
 	var candidates []string
+	// noPassword marks encrypted files that open without a password and only
+	// restrict things like printing; those can be unlocked without asking.
+	noPassword := map[string]bool{}
 	var unreadable []string
 	for _, f := range entries {
 		if f.IsDir() || !strings.EqualFold(filepath.Ext(f.Name()), ".pdf") {
@@ -98,6 +101,7 @@ func run() error {
 			if !encrypted {
 				continue
 			}
+			noPassword[f.Name()] = opensWithoutPassword(doc)
 			candidates = append(candidates, f.Name())
 		}
 	}
@@ -122,16 +126,29 @@ func run() error {
 		return nil
 	}
 
-	password, err := askPassword(mode == "encrypt")
-	if err != nil {
-		return err
+	needPassword := false
+	for _, name := range candidates {
+		needPassword = needPassword || !noPassword[name]
 	}
-	if password == "" {
-		fmt.Println("Cancelled.")
-		return nil
+	var password string
+	if needPassword {
+		password, err = askPassword(mode == "encrypt")
+		if err != nil {
+			return err
+		}
+		if password == "" {
+			fmt.Println("Cancelled.")
+			return nil
+		}
 	}
 
-	var succeeded, failed, warnings []string
+	return processFiles(folder, mode, candidates, password, noPassword)
+}
+
+// processFiles encrypts or decrypts the named files and prints the results.
+// Files marked in noPassword are decrypted with the empty password.
+func processFiles(folder, mode string, candidates []string, password string, noPassword map[string]bool) error {
+	var succeeded, unrestricted, failed, warnings []string
 	for _, name := range candidates {
 		src := filepath.Join(folder, name)
 		var procErr error
@@ -139,7 +156,14 @@ func run() error {
 			procErr = encryptFile(src, password)
 		} else {
 			var warn string
-			warn, procErr = decryptFile(src, password)
+			pw := password
+			if noPassword[name] {
+				pw = ""
+			}
+			warn, procErr = decryptFile(src, pw)
+			if procErr == nil && noPassword[name] {
+				unrestricted = append(unrestricted, name)
+			}
 			if warn != "" {
 				warnings = append(warnings, fmt.Sprintf("%s (%s)", name, warn))
 			}
@@ -159,6 +183,12 @@ func run() error {
 			fmt.Println("  -", n)
 		}
 	}
+	if len(unrestricted) > 0 {
+		fmt.Println("\nUnlocked without a password (these already opened without one; their restrictions were removed):")
+		for _, n := range unrestricted {
+			fmt.Println("  -", n)
+		}
+	}
 	if len(failed) > 0 {
 		fmt.Println("\nFailed:")
 		for _, n := range failed {
@@ -172,6 +202,17 @@ func run() error {
 		}
 	}
 	return nil
+}
+
+// opensWithoutPassword reports whether an encrypted document accepts the
+// empty password, as readers try before prompting.
+func opensWithoutPassword(doc *pdf.Document) bool {
+	encDict, ok := doc.EncryptDict()
+	if !ok {
+		return false
+	}
+	_, _, err := pdfcrypt.Unlock(encDict, trailerID(doc), "")
+	return err == nil
 }
 
 func isLockedName(name string) bool {
