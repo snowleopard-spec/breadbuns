@@ -194,7 +194,7 @@ hex, so output is deterministic given the same inputs and key material.
 
 `transformObject` recurses through arrays, dicts and streams, applying the
 transform to every `String` and every stream body, then rewriting `/Length`
-to the new byte count. Three exemptions are described in the next section.
+to the new byte count. Four exemptions are described in the next section.
 
 ### `internal/pdfcrypt/hash.go`
 
@@ -276,6 +276,9 @@ was asked to unlock, which failed twice before version 1.2.
 - **Streams with an Identity `/Crypt` filter pass through untouched.** A
   stream may declare that it is stored unencrypted regardless of the document
   setting. The writer honours this in both directions.
+- **A signature's `/Contents` is never encrypted.** The writer leaves it alone
+  in any dictionary with a `/ByteRange`. (Rewriting a signed PDF invalidates
+  the signature regardless.)
 - **Stream dictionaries are transformed, stream data may be exempt.** The
   exemptions above apply to a stream's bytes only; strings inside its
   dictionary are always transformed.

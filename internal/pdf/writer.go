@@ -210,7 +210,13 @@ func transformObject(obj interface{}, ref Ref, fn Transform, skipStreamData func
 		}
 		return v, nil
 	case Dict:
+		// A signature's /Contents is stored in the clear even in encrypted
+		// files (ISO 32000-2 §7.6.2). /ByteRange identifies such a dictionary.
+		_, isSignature := v["ByteRange"]
 		for k, e := range v {
+			if _, isString := e.(String); isSignature && isString && k == "Contents" {
+				continue
+			}
 			t, err := transformObject(e, ref, fn, skipStreamData)
 			if err != nil {
 				return nil, err

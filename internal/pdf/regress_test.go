@@ -219,3 +219,19 @@ func TestDeletedObjectStaysDeleted(t *testing.T) {
 		t.Fatalf("deleted object came back: %v", v)
 	}
 }
+
+// The /Contents of a signature dictionary is never encrypted (ISO 32000-2
+// 7.6.2), so the transform must leave it alone.
+func TestSignatureContentsNotTransformed(t *testing.T) {
+	doc, err := Parse(buildPDF("", catalog, pages, "<</Type/Sig/ByteRange[0 1 2 3]/Contents<ABCD>/Reason(x)>>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Write(doc, WriteOptions{Transform: func(Ref, bool, []byte) ([]byte, error) { return []byte{0xEE}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(out, []byte("/Contents <ABCD>")) || !bytes.Contains(out, []byte("/Reason <EE>")) {
+		t.Fatalf("unexpected output:\n%s", out)
+	}
+}
