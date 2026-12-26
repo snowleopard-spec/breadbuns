@@ -1,6 +1,7 @@
 package pdfcrypt
 
 import (
+	"bytes"
 	"testing"
 
 	"breadbuns/internal/pdf"
@@ -48,5 +49,45 @@ func TestVerifyPerms(t *testing.T) {
 	delete(missing, "Perms")
 	if err := VerifyPerms(missing, got); err == nil {
 		t.Fatalf("missing /Perms passed")
+	}
+}
+
+func TestPasswordNormalization(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain ASCII":    "plain ASCII",
+		"cafe\u0301":     "caf\u00e9",
+		"\ufb01sh":       "fish",
+		"a\u00a0b\u00ad": "a b",
+		"\u200d":         "\u200d", // would be empty
+		"bad\xff":        "bad\xff",
+	} {
+		if got := normalizePassword(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+
+	key, err := GenerateFileKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Either way of typing the same password opens a newly locked file.
+	d := BuildEncryptDict("cafe\u0301", key)
+	for _, pw := range []string{"cafe\u0301", "caf\u00e9"} {
+		if got, err := Authenticate(d, pw); err != nil || !bytes.Equal(got, key) {
+			t.Errorf("%q: %v", pw, err)
+		}
+	}
+	if _, err := Authenticate(d, "cafe"); err != ErrIncorrectPassword {
+		t.Errorf("wrong password: %v", err)
+	}
+
+	// A file locked with the raw characters, as older builds did, still opens.
+	raw := []byte("cafe\u0301")
+	salts := []byte("validsltkey-salt")
+	d["U"] = pdf.String{Bytes: concat(hash2B(raw, salts[:8], nil), salts)}
+	d["UE"] = pdf.String{Bytes: aesCBCNoPadEncrypt(hash2B(raw, salts[8:], nil), zeroIV(), key)}
+	d["O"], d["OE"] = nil, nil
+	if got, err := Authenticate(d, "cafe\u0301"); err != nil || !bytes.Equal(got, key) {
+		t.Errorf("file locked without normalization: %v", err)
 	}
 }

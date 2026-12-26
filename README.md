@@ -86,8 +86,9 @@ cross-reference table. This makes encryption a single uniform sweep, but it
 means incremental-update history is discarded and anything the parser cannot
 read cannot be written back.
 
-Third-party dependencies are limited to the folder picker (`bubbletea`) and
-password entry (`golang.org/x/term`). All PDF parsing, writing and cryptography
+Third-party dependencies are limited to the folder picker (`bubbletea`),
+password entry (`golang.org/x/term`) and Unicode normalization of passwords
+(`golang.org/x/text`). All PDF parsing, writing and cryptography
 is hand-written on the Go standard library.
 
 ### `main.go`
@@ -209,8 +210,9 @@ of the final hash are the result.
 
 ### `internal/pdfcrypt/standard.go`
 
-- `BuildEncryptDict` produces a V5/R6 dictionary. The password is UTF-8,
-  truncated to 127 bytes. Random 8-byte validation and key salts are drawn
+- `BuildEncryptDict` produces a V5/R6 dictionary. The password is
+  normalized with the SASLprep mappings, encoded as UTF-8 and truncated to 127
+  bytes. Random 8-byte validation and key salts are drawn
   for the user and owner entries; `/U` and `/O` are hash ‖ validation salt ‖
   key salt (48 bytes), and `/UE` and `/OE` are the file key encrypted with
   AES-256-CBC, no padding, zero IV, under an intermediate key derived from the
@@ -218,7 +220,8 @@ of the final hash are the result.
   owner concept. `/P` is -4 (all permissions granted), and `/Perms` seals
   those bits.
 - `Authenticate` handles V5 with R5 or R6 only (`Unlock` routes older
-  revisions to `legacy.go`), tries the user
+  revisions to `legacy.go`), tries the password normalized and then exactly as
+  typed (older builds locked files without normalizing), the user
   password path first, then the owner path, using constant-time comparison,
   and returns the recovered 32-byte file key or `ErrIncorrectPassword`.
 - `VerifyPerms` decrypts the 16-byte `/Perms` block with the file key in AES

@@ -6,6 +6,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"breadbuns/internal/pdf"
 )
@@ -13,6 +17,30 @@ import (
 // ErrIncorrectPassword is returned by Authenticate when the supplied
 // password matches neither the user nor owner password.
 var ErrIncorrectPassword = errors.New("incorrect password")
+
+// normalizePassword applies the mapping steps of SASLprep (RFC 4013), which
+// ISO 32000-2 requires for V5 passwords, so that a password typed with
+// combining accents or other equivalent characters gives the same key in
+// every conforming reader. SASLprep's prohibited characters are not rejected.
+func normalizePassword(pw string) string {
+	if !utf8.ValidString(pw) {
+		return pw
+	}
+	out := norm.NFKC.String(strings.Map(func(r rune) rune {
+		switch {
+		case r == 0xA0, r == 0x1680, r >= 0x2000 && r <= 0x200B, r == 0x202F, r == 0x205F, r == 0x3000:
+			return ' ' // table C.1.2, non-ASCII spaces
+		case r == 0xAD, r == 0x34F, r == 0x1806, r >= 0x180B && r <= 0x180D, r == 0x200C, r == 0x200D,
+			r == 0x2060, r >= 0xFE00 && r <= 0xFE0F, r == 0xFEFF:
+			return -1 // table B.1, mapped to nothing
+		}
+		return r
+	}, pw))
+	if out == "" {
+		return pw // never turn a typed password into an empty one
+	}
+	return out
+}
 
 // preparePassword converts a password to the byte form used by the
 // algorithm: UTF-8 bytes, truncated to 127 bytes per spec.
@@ -38,7 +66,7 @@ func GenerateFileKey() ([]byte, error) {
 // both the user and owner password (this tool has no separate "owner"
 // concept: one password both opens and fully controls the file).
 func BuildEncryptDict(password string, fileKey []byte) pdf.Dict {
-	pw := preparePassword(password)
+	pw := preparePassword(normalizePassword(password))
 
 	valSaltU := randBytes(8)
 	keySaltU := randBytes(8)
@@ -97,8 +125,19 @@ func buildPerms(fileKey []byte, p int32, encryptMetadata bool) []byte {
 
 // Authenticate checks password against an /Encrypt dictionary produced by
 // BuildEncryptDict (V5, R5 or R6) and, if it matches, returns the recovered
-// 32-byte file encryption key.
+// 32-byte file encryption key. It tries the normalized password first, then
+// the characters exactly as typed: older builds of breadbuns, and some other
+// writers, lock files without normalizing.
 func Authenticate(encDict pdf.Dict, password string) ([]byte, error) {
+	normalized := normalizePassword(password)
+	key, err := authenticate(encDict, normalized)
+	if errors.Is(err, ErrIncorrectPassword) && normalized != password {
+		return authenticate(encDict, password)
+	}
+	return key, err
+}
+
+func authenticate(encDict pdf.Dict, password string) ([]byte, error) {
 	v, _ := asInt(encDict["V"])
 	r, _ := asInt(encDict["R"])
 	if v != 5 || (r != 5 && r != 6) {
