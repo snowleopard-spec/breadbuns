@@ -6,6 +6,7 @@ import (
 
 type xrefEntry struct {
 	inStream      bool
+	free          bool // deleted in this revision; only used while merging
 	offset        int64
 	gen           int
 	streamNum     int
@@ -31,7 +32,8 @@ func loadXref(data []byte, startOffset int64) (map[int]xrefEntry, Dict, error) {
 		p := &parser{data: data, pos: int(offset)}
 		p.skipWhitespaceAndComments()
 		if p.matchKeyword("xref") {
-			t, prev, xrefStm, err := parseClassicXref(p, xref)
+			var freed []int
+			t, prev, xrefStm, err := parseClassicXref(p, xref, &freed)
 			if err != nil {
 				return err
 			}
@@ -39,6 +41,15 @@ func loadXref(data []byte, startOffset int64) (map[int]xrefEntry, Dict, error) {
 			if xrefStm >= 0 {
 				if err := walk(xrefStm); err != nil {
 					return err
+				}
+			}
+			// Record deletions before moving to older revisions, so those
+			// cannot bring the objects back. This waits until /XRefStm is
+			// read because hybrid files list objects as free in the table
+			// and supply their real locations there.
+			for _, num := range freed {
+				if _, exists := xref[num]; !exists {
+					xref[num] = xrefEntry{free: true}
 				}
 			}
 			if prev >= 0 {
@@ -71,6 +82,11 @@ func loadXref(data []byte, startOffset int64) (map[int]xrefEntry, Dict, error) {
 	if err := walk(startOffset); err != nil {
 		return nil, nil, err
 	}
+	for num, entry := range xref {
+		if entry.free {
+			delete(xref, num)
+		}
+	}
 	return xref, trailer, nil
 }
 
@@ -84,8 +100,9 @@ func mergeTrailer(dst, src Dict) {
 
 // parseClassicXref parses "xref\n<subsections>\ntrailer\n<<...>>" and
 // returns the trailer, /Prev offset (-1 if absent), and /XRefStm offset
-// (-1 if absent). Entries are added to xref only if not already present.
-func parseClassicXref(p *parser, xref map[int]xrefEntry) (Dict, int64, int64, error) {
+// (-1 if absent). Entries are added to xref only if not already present;
+// the numbers of free entries are appended to freed.
+func parseClassicXref(p *parser, xref map[int]xrefEntry, freed *[]int) (Dict, int64, int64, error) {
 	for {
 		p.skipWhitespaceAndComments()
 		if p.matchKeyword("trailer") {
@@ -123,6 +140,9 @@ func parseClassicXref(p *parser, xref map[int]xrefEntry) (Dict, int64, int64, er
 				continue
 			}
 			num := int(start) + i
+			if kind == 'f' {
+				*freed = append(*freed, num)
+			}
 			if kind == 'n' {
 				if _, exists := xref[num]; !exists {
 					xref[num] = xrefEntry{offset: int64(offVal), gen: int(genVal)}
@@ -201,6 +221,8 @@ func parseXrefStream(s *Stream, xref map[int]xrefEntry) (Dict, error) {
 				continue
 			}
 			switch f1 {
+			case 0:
+				xref[num] = xrefEntry{free: true}
 			case 1:
 				xref[num] = xrefEntry{offset: f2, gen: int(f3)}
 			case 2:

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/zlib"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -201,5 +202,20 @@ func TestIndirectLength(t *testing.T) {
 	}
 	if s, _ := doc.Resolve(Ref{Num: 3}).(*Stream); s == nil || string(s.Data) != "abc" {
 		t.Errorf("self-referencing length: got %+v", s)
+	}
+}
+
+// An object deleted by a later revision must stay deleted.
+func TestDeletedObjectStaysDeleted(t *testing.T) {
+	base := buildPDF("", catalog, pages, "(deleted text)")
+	prev := strings.LastIndex(string(base), "xref\n0 ")
+	x := len(base) + 1
+	data := append(base, fmt.Sprintf("\nxref\n3 1\n0000000000 00001 f \ntrailer\n<</Size 4/Root 1 0 R/Prev %d>>\nstartxref\n%d\n%%%%EOF", prev, x)...)
+	doc, err := Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := doc.Resolve(Ref{Num: 3}); v != nil {
+		t.Fatalf("deleted object came back: %v", v)
 	}
 }

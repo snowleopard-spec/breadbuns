@@ -153,6 +153,8 @@ and trailer keys are merged first-seen-wins, so the newest revision takes
 precedence. A `seen` set guards against loops. Xref streams are decoded with
 `/W` field widths and optional `/Index` subsections; type 1 entries record a
 byte offset, type 2 entries record which object stream holds the object.
+Free entries hide older revisions' copies of an object, so deleted objects
+stay deleted.
 
 ### `internal/pdf/filter.go`
 
