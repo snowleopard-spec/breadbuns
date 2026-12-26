@@ -54,11 +54,26 @@ func Write(doc *Document, opts WriteOptions) ([]byte, error) {
 		return hasIdentityCryptFilter(s)
 	}
 
-	type outObj struct {
-		num, gen int
-		val      interface{}
+	// Each object is written out as soon as it is transformed, so only one
+	// transformed copy of the file is held in memory.
+	var buf bytes.Buffer
+	buf.Grow(len(doc.data) + len(doc.data)/16 + 4096)
+	version := doc.Version
+	if opts.EncryptDict != nil && version < "1.7" {
+		version = "1.7"
 	}
-	objs := make([]outObj, 0, len(nums)+1)
+	fmt.Fprintf(&buf, "%%PDF-%s\n%%\xE2\xE3\xCF\xD3\n", version)
+
+	offsets := make(map[int]int64, len(nums)+1)
+	gens := make(map[int]int, len(nums)+1)
+	emit := func(num, gen int, val interface{}) {
+		offsets[num] = int64(buf.Len())
+		gens[num] = gen
+		fmt.Fprintf(&buf, "%d %d obj\n", num, gen)
+		writeObject(&buf, val)
+		buf.WriteString("\nendobj\n")
+	}
+
 	maxNum := 0
 	for _, num := range nums {
 		if num > maxNum {
@@ -81,10 +96,10 @@ func Write(doc *Document, opts WriteOptions) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("pdf: object %d: %w", num, err)
 		}
-		objs = append(objs, outObj{num: num, gen: doc.GenOf(num), val: transformed})
+		emit(num, doc.GenOf(num), transformed)
 	}
 
-	// Whatever could not be read is missing from objs. When that is a whole
+	// Whatever could not be read is missing from the output. When that is an
 	// object stream, or the root of the document, the result would be a
 	// broken file that (on unlock) replaces a good one, so refuse.
 	if doc.objStmErr != nil {
@@ -105,7 +120,7 @@ func Write(doc *Document, opts WriteOptions) ([]byte, error) {
 	if opts.EncryptDict != nil {
 		maxNum++
 		encryptRef = Ref{Num: maxNum, Gen: 0}
-		objs = append(objs, outObj{num: maxNum, gen: 0, val: opts.EncryptDict})
+		emit(maxNum, 0, opts.EncryptDict)
 	}
 
 	trailer := Dict{}
@@ -122,23 +137,6 @@ func Write(doc *Document, opts WriteOptions) ([]byte, error) {
 	}
 	if opts.EncryptDict != nil {
 		trailer["Encrypt"] = encryptRef
-	}
-
-	var buf bytes.Buffer
-	version := doc.Version
-	if opts.EncryptDict != nil && version < "1.7" {
-		version = "1.7"
-	}
-	fmt.Fprintf(&buf, "%%PDF-%s\n%%\xE2\xE3\xCF\xD3\n", version)
-
-	offsets := make(map[int]int64, len(objs))
-	gens := make(map[int]int, len(objs))
-	for _, o := range objs {
-		offsets[o.num] = int64(buf.Len())
-		gens[o.num] = o.gen
-		fmt.Fprintf(&buf, "%d %d obj\n", o.num, o.gen)
-		writeObject(&buf, o.val)
-		buf.WriteString("\nendobj\n")
 	}
 
 	xrefOffset := int64(buf.Len())

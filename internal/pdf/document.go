@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -74,12 +75,7 @@ func Parse(data []byte) (*Document, error) {
 }
 
 func lastIndexOf(hay, needle []byte) int {
-	for i := len(hay) - len(needle); i >= 0; i-- {
-		if string(hay[i:i+len(needle)]) == string(needle) {
-			return i
-		}
-	}
-	return -1
+	return bytes.LastIndex(hay, needle)
 }
 
 // Trailer returns the merged trailer dictionary.

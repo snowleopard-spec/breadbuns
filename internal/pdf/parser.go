@@ -1,6 +1,7 @@
 package pdf
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"strconv"
@@ -375,12 +376,11 @@ func indexOf(hay []byte, from int, needle []byte) int {
 	if from < 0 || from > len(hay) {
 		return -1
 	}
-	for i := from; i+len(needle) <= len(hay); i++ {
-		if string(hay[i:i+len(needle)]) == string(needle) {
-			return i
-		}
+	i := bytes.Index(hay[from:], needle)
+	if i < 0 {
+		return -1
 	}
-	return -1
+	return from + i
 }
 
 // staticInt returns v as an int if it's directly an integer (not an

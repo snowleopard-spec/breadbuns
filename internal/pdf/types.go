@@ -40,6 +40,8 @@ func (r Ref) String() string {
 
 // Clone deep-copies an object graph rooted at obj so callers can mutate a
 // copy (e.g. to encrypt strings/streams) without touching the parsed cache.
+// Stream bodies are shared, not copied: they can be large, and a Transform
+// returns new bytes rather than modifying its input.
 func Clone(obj interface{}) interface{} {
 	switch v := obj.(type) {
 	case Array:
@@ -55,9 +57,7 @@ func Clone(obj interface{}) interface{} {
 		}
 		return out
 	case *Stream:
-		data := make([]byte, len(v.Data))
-		copy(data, v.Data)
-		return &Stream{Dict: Clone(v.Dict).(Dict), Data: data}
+		return &Stream{Dict: Clone(v.Dict).(Dict), Data: v.Data}
 	case String:
 		b := make([]byte, len(v.Bytes))
 		copy(b, v.Bytes)

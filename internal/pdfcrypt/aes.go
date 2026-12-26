@@ -15,18 +15,23 @@ func EncryptData(fileKey, plaintext []byte) ([]byte, error) {
 	if len(fileKey) != 32 {
 		return nil, errors.New("pdfcrypt: file key must be 32 bytes")
 	}
-	iv := make([]byte, 16)
+	// Build IV and padded plaintext in one buffer and encrypt in place, so a
+	// large stream is only copied once.
+	padLen := 16 - len(plaintext)%16
+	out := make([]byte, 16+len(plaintext)+padLen)
+	iv, body := out[:16], out[16:]
 	if _, err := rand.Read(iv); err != nil {
 		return nil, err
 	}
-	padded := pkcs7Pad(plaintext, 16)
+	for i := copy(body, plaintext); i < len(body); i++ {
+		body[i] = byte(padLen)
+	}
 	block, err := aes.NewCipher(fileKey)
 	if err != nil {
 		return nil, err
 	}
-	ct := make([]byte, len(padded))
-	cipher.NewCBCEncrypter(block, iv).CryptBlocks(ct, padded)
-	return append(iv, ct...), nil
+	cipher.NewCBCEncrypter(block, iv).CryptBlocks(body, body)
+	return out, nil
 }
 
 // DecryptData reverses EncryptData.
@@ -51,16 +56,6 @@ func DecryptData(fileKey, data []byte) ([]byte, error) {
 	pt := make([]byte, len(ct))
 	cipher.NewCBCDecrypter(block, iv).CryptBlocks(pt, ct)
 	return pkcs7Unpad(pt)
-}
-
-func pkcs7Pad(data []byte, blockSize int) []byte {
-	padLen := blockSize - len(data)%blockSize
-	out := make([]byte, len(data)+padLen)
-	copy(out, data)
-	for i := len(data); i < len(out); i++ {
-		out[i] = byte(padLen)
-	}
-	return out
 }
 
 func pkcs7Unpad(data []byte) ([]byte, error) {
