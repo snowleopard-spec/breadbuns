@@ -25,6 +25,7 @@ type model struct {
 	err       error
 	selected  string
 	cancelled bool
+	height    int // terminal rows; 0 until known
 }
 
 func newModel(start string) *model {
@@ -65,6 +66,10 @@ func (m *model) itemCount() int {
 func (m *model) Init() tea.Cmd { return nil }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if size, ok := msg.(tea.WindowSizeMsg); ok {
+		m.height = size.Height
+		return m, nil
+	}
 	keyMsg, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return m, nil
@@ -114,6 +119,22 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// visibleRange returns the half-open range of list items to draw: all of them
+// if they fit, otherwise a window that keeps the cursor in view.
+func (m *model) visibleRange() (from, to int) {
+	n := m.itemCount()
+	other := 7 // title, path, help and the blank lines around them
+	if m.err != nil {
+		other += 2
+	}
+	rows := max(m.height-other, 1)
+	if m.height == 0 || n <= rows {
+		return 0, n
+	}
+	from = min(max(m.cursor-rows/2, 0), n-rows)
+	return from, from + rows
+}
+
 func (m *model) View() string {
 	var b strings.Builder
 	b.WriteString("breadbuns — choose a folder\n\n")
@@ -123,7 +144,11 @@ func (m *model) View() string {
 		fmt.Fprintf(&b, "  (cannot read this directory: %v)\n\n", m.err)
 	}
 
+	from, to := m.visibleRange()
 	line := func(i int, text string) {
+		if i < from || i >= to {
+			return
+		}
 		prefix := "  "
 		if i == m.cursor {
 			prefix = "> "

@@ -118,8 +118,9 @@ current path plus a `[ Use this folder ]` entry and a `..` entry when a parent
 exists. Arrow keys or `j`/`k` move, enter or right descends or selects,
 backspace or left ascends, `~` jumps to the home directory, `q`, `Esc` or
 `Ctrl-C` cancels. `Pick(start)` runs the program in the alternate screen and
-returns the chosen absolute path or `ErrCancelled`. It has no tests because
-it is pure terminal interaction.
+returns the chosen absolute path or `ErrCancelled`. A list longer than the
+terminal scrolls to keep the highlighted line in view; the test covers that,
+while the key handling is pure terminal interaction and has none.
 
 ### `internal/pdf/types.go`
 
