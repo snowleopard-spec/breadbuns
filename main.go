@@ -275,6 +275,11 @@ func readPassword() (string, error) {
 		}
 		return strings.TrimRight(line, "\r\n"), nil
 	}
+	// ReadPassword turns echo off; Ctrl-C at the prompt would otherwise exit
+	// with the terminal still in that state.
+	if state, err := term.GetState(fd); err == nil {
+		defer onInterrupt(func() { term.Restore(fd, state) })()
+	}
 	b, err := term.ReadPassword(fd)
 	if err != nil {
 		return "", err
