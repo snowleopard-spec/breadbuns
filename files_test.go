@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -122,15 +123,23 @@ func TestRestrictionOnlyFileNeedsNoPassword(t *testing.T) {
 			}
 			return doc.IsEncrypted()
 		}
+		process := func(name, password string) result {
+			p := filepath.Join(dir, name)
+			return processFile(dir, unlock, file{name: name, status: fileStatus(p)}, password)
+		}
+		free, locked := process("free.pdf", "wrong"), process("locked.pdf", "wrong")
+		if free.err != nil || !free.unrestricted || locked.err == nil {
+			t.Fatalf("%s: got %+v and %+v", bits, free, locked)
+		}
 		// Any failure in the batch must be reported to main for the exit status.
-		if err := processFiles(dir, "decrypt", []string{"free.pdf", "locked.pdf"}, "wrong", noPassword); err != errFilesFailed {
+		if err := printSummary(io.Discard, dir, unlock, []result{free, locked}); err != errFilesFailed {
 			t.Fatalf("%s: got %v, want errFilesFailed", bits, err)
 		}
 		if encrypted("free.pdf") || !encrypted("locked.pdf") {
 			t.Fatalf("%s: want only free.pdf unlocked", bits)
 		}
-		if err := processFiles(dir, "decrypt", []string{"locked.pdf"}, "upw", noPassword); err != nil {
-			t.Fatalf("%s: %v", bits, err)
+		if r := process("locked.pdf", "upw"); r.err != nil {
+			t.Fatalf("%s: %v", bits, r.err)
 		}
 		if encrypted("locked.pdf") {
 			t.Fatalf("%s: locked.pdf not unlocked with its password", bits)

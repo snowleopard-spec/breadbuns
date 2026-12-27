@@ -5,21 +5,21 @@
 package main
 
 import (
-	"bufio"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
 	"strings"
 	"syscall"
 
-	"breadbuns/internal/browse"
 	"breadbuns/internal/pdf"
 	"breadbuns/internal/pdfcrypt"
 
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"golang.org/x/term"
 )
 
@@ -35,179 +35,123 @@ func main() {
 }
 
 // errFilesFailed makes the exit status 1 after a batch in which any file
-// failed.
+// failed or was not started.
 var errFilesFailed = errors.New("some files failed")
 
 func run() error {
-	reader := bufio.NewReader(os.Stdin)
-
-	fmt.Printf("breadbuns %s — PDF locker\n", version)
-	fmt.Println()
-
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return errors.New("needs an interactive terminal")
+	}
 	start, err := os.Getwd()
 	if err != nil {
-		start = "."
-	}
-
-	var folder string
-	for {
-		picked, err := browse.Pick(start)
-		if err != nil {
-			if errors.Is(err, browse.ErrCancelled) {
-				fmt.Println("Cancelled.")
-				return nil
-			}
+		if start, err = os.UserHomeDir(); err != nil {
 			return err
 		}
-		fmt.Printf("Selected folder: %s\n", picked)
-		if confirmYesNo(reader, "Use this folder?", true) {
-			folder = picked
-			break
-		}
-		start = picked
 	}
 
-	mode, err := askMode(reader)
-	if err != nil {
+	m := newModel(start)
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	restoreTerminal = func() { p.ReleaseTerminal() }
+	_, err = p.Run()
+	// If a signal ended the interface mid-file, let that file finish.
+	fileMu.Lock()
+	defer fileMu.Unlock()
+	if err != nil && !errors.Is(err, tea.ErrInterrupted) {
 		return err
 	}
-	if mode == "" {
-		fmt.Println("Cancelled.")
+	if len(m.results) == 0 {
+		fmt.Println("Cancelled. Nothing was changed.")
 		return nil
 	}
-
-	entries, err := os.ReadDir(folder)
-	if err != nil {
-		return fmt.Errorf("reading folder: %w", err)
-	}
-
-	var candidates []string
-	// noPassword marks encrypted files that open without a password and only
-	// restrict things like printing; those can be unlocked without asking.
-	noPassword := map[string]bool{}
-	var unreadable []string
-	for _, f := range entries {
-		if f.IsDir() || !strings.EqualFold(filepath.Ext(f.Name()), ".pdf") {
-			continue
-		}
-		path := filepath.Join(folder, f.Name())
-		doc, err := pdf.Load(path)
-		if err != nil {
-			unreadable = append(unreadable, f.Name())
-			continue
-		}
-		encrypted := doc.IsEncrypted()
-		switch mode {
-		case "encrypt":
-			if encrypted || isLockedName(f.Name()) {
-				continue
-			}
-			candidates = append(candidates, f.Name())
-		case "decrypt":
-			if !encrypted {
-				continue
-			}
-			noPassword[f.Name()] = opensWithoutPassword(doc)
-			candidates = append(candidates, f.Name())
-		}
-	}
-	sort.Strings(candidates)
-
-	fmt.Println()
-	if len(candidates) == 0 {
-		fmt.Printf("No files to %s in %s.\n", mode, folder)
-		reportUnreadable(unreadable)
-		return nil
-	}
-
-	fmt.Printf("Found %d file(s) to %s:\n", len(candidates), mode)
-	for _, name := range candidates {
-		fmt.Println("  -", name)
-	}
-	reportUnreadable(unreadable)
-	fmt.Println()
-
-	if !confirmYesNo(reader, fmt.Sprintf("Proceed with %sing these %d file(s)?", mode, len(candidates)), true) {
-		fmt.Println("Cancelled.")
-		return nil
-	}
-
-	needPassword := false
-	for _, name := range candidates {
-		needPassword = needPassword || !noPassword[name]
-	}
-	var password string
-	if needPassword {
-		password, err = askPassword(mode == "encrypt")
-		if err != nil {
-			return err
-		}
-		if password == "" {
-			fmt.Println("Cancelled.")
-			return nil
-		}
-	}
-
-	return processFiles(folder, mode, candidates, password, noPassword)
+	return printSummary(os.Stdout, m.cwd, m.mode, m.results)
 }
 
-// processFiles encrypts or decrypts the named files and prints the results.
-// Files marked in noPassword are decrypted with the empty password.
-func processFiles(folder, mode string, candidates []string, password string, noPassword map[string]bool) error {
-	var succeeded, unrestricted, failed, warnings []string
-	for _, name := range candidates {
-		src := filepath.Join(folder, name)
-		var procErr error
-		if mode == "encrypt" {
-			procErr = encryptFile(src, password)
-		} else {
-			var warn string
-			pw := password
-			if noPassword[name] {
-				pw = ""
-			}
-			warn, procErr = decryptFile(src, pw)
-			if procErr == nil && noPassword[name] {
-				unrestricted = append(unrestricted, name)
-			}
-			if warn != "" {
-				warnings = append(warnings, fmt.Sprintf("%s (%s)", name, warn))
-			}
-		}
-		if procErr != nil {
-			failed = append(failed, fmt.Sprintf("%s (%v)", name, procErr))
-		} else {
-			succeeded = append(succeeded, resultName(name, mode))
-		}
-	}
+// result is what happened to one file.
+type result struct {
+	name         string // the resulting file, or the source if it failed
+	unrestricted bool   // unlocked without needing the password
+	warning      string // unlocked, but an integrity check failed
+	err          error
+	skipped      bool // the batch was stopped before this file
+}
 
-	fmt.Println()
-	fmt.Printf("Done: %d succeeded, %d failed.\n", len(succeeded), len(failed))
-	if len(succeeded) > 0 {
-		fmt.Println("\nSucceeded:")
-		for _, n := range succeeded {
-			fmt.Println("  -", n)
+func (r result) mark() (string, lipgloss.TerminalColor) {
+	switch {
+	case r.skipped:
+		return "–", crumb
+	case r.err != nil:
+		return "✗", jam
+	case r.warning != "":
+		return "!", amber
+	}
+	return "✓", herb
+}
+
+func (r result) detail() string {
+	switch {
+	case r.skipped:
+		return "not started"
+	case r.err != nil:
+		return r.err.Error()
+	case r.warning != "":
+		return "unlocked, but " + r.warning
+	case r.unrestricted:
+		return "restrictions removed, no password needed"
+	}
+	return ""
+}
+
+func tally(results []result) (ok, failed, skipped int) {
+	for _, r := range results {
+		switch {
+		case r.skipped:
+			skipped++
+		case r.err != nil:
+			failed++
+		default:
+			ok++
 		}
 	}
-	if len(unrestricted) > 0 {
-		fmt.Println("\nUnlocked without a password (these already opened without one; their restrictions were removed):")
-		for _, n := range unrestricted {
-			fmt.Println("  -", n)
+	return
+}
+
+// processFile locks or unlocks one file. A restriction-only file is unlocked
+// with the empty password, whatever password was typed for the others.
+func processFile(folder string, md mode, f file, password string) result {
+	src := filepath.Join(folder, f.name)
+	r := result{name: f.name}
+	if md == lock {
+		if r.err = encryptFile(src, password); r.err == nil {
+			r.name = lockedName(f.name)
 		}
+		return r
 	}
-	if len(failed) > 0 {
-		fmt.Println("\nFailed:")
-		for _, n := range failed {
-			fmt.Println("  -", n)
+	if f.status == statusRestricted {
+		password = ""
+	}
+	r.warning, r.err = decryptFile(src, password)
+	r.unrestricted = r.err == nil && f.status == statusRestricted
+	return r
+}
+
+// printSummary leaves a record in the terminal after the interface closes.
+func printSummary(w io.Writer, folder string, md mode, results []result) error {
+	did := "Locked"
+	if md == unlock {
+		did = "Unlocked"
+	}
+	ok, failed, skipped := tally(results)
+	fmt.Fprintf(w, "%s %s\n", bold(cream, fmt.Sprintf("🍞 %s %d of %s", did, ok, plural(len(results), "PDF"))),
+		paint(crumb, "in "+printable(folder)))
+	for _, r := range results {
+		mark, c := r.mark()
+		line := "  " + paint(c, mark) + " " + printable(r.name)
+		if d := r.detail(); d != "" {
+			line += paint(c, "  "+printable(d))
 		}
+		fmt.Fprintln(w, line)
 	}
-	if len(warnings) > 0 {
-		fmt.Println("\nWarnings (file decrypted, but its encryption dictionary did not pass the integrity check):")
-		for _, n := range warnings {
-			fmt.Println("  -", n)
-		}
-	}
-	if len(failed) > 0 {
+	if failed+skipped > 0 {
 		return errFilesFailed
 	}
 	return nil
@@ -229,118 +173,14 @@ func isLockedName(name string) bool {
 	return strings.HasSuffix(strings.ToLower(base), "_locked")
 }
 
-func resultName(original, mode string) string {
-	if mode != "encrypt" {
-		return original
-	}
-	ext := filepath.Ext(original)
-	base := strings.TrimSuffix(original, ext)
-	return base + "_locked" + ext
-}
-
-func reportUnreadable(unreadable []string) {
-	if len(unreadable) == 0 {
-		return
-	}
-	fmt.Printf("(%d PDF file(s) could not be read and were skipped: %s)\n", len(unreadable), strings.Join(unreadable, ", "))
-}
-
-func askMode(reader *bufio.Reader) (string, error) {
-	for {
-		fmt.Println("What would you like to do?")
-		fmt.Println("  1) Encrypt PDFs (lock with a password)")
-		fmt.Println("  2) Decrypt PDFs (remove a password)")
-		fmt.Println("  q) Quit")
-		fmt.Print("> ")
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			return "", err
-		}
-		switch strings.TrimSpace(line) {
-		case "1":
-			return "encrypt", nil
-		case "2":
-			return "decrypt", nil
-		case "q", "Q":
-			return "", nil
-		}
-		fmt.Println("Please enter 1, 2, or q.")
-	}
-}
-
-func confirmYesNo(reader *bufio.Reader, prompt string, def bool) bool {
-	suffix := "[Y/n]"
-	if !def {
-		suffix = "[y/N]"
-	}
-	for {
-		fmt.Printf("%s %s ", prompt, suffix)
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			return false
-		}
-		switch strings.ToLower(strings.TrimSpace(line)) {
-		case "":
-			return def
-		case "y", "yes":
-			return true
-		case "n", "no":
-			return false
-		}
-		fmt.Println("Please answer y or n.")
-	}
-}
-
-func askPassword(confirm bool) (string, error) {
-	fmt.Print("Password: ")
-	pw1, err := readPassword()
-	if err != nil {
-		return "", err
-	}
-	fmt.Println()
-	if pw1 == "" {
-		return "", nil
-	}
-	if confirm {
-		fmt.Print("Confirm password: ")
-		pw2, err := readPassword()
-		if err != nil {
-			return "", err
-		}
-		fmt.Println()
-		if pw1 != pw2 {
-			return "", errors.New("passwords did not match; please run again")
-		}
-	}
-	return pw1, nil
-}
-
-func readPassword() (string, error) {
-	fd := int(os.Stdin.Fd())
-	if !term.IsTerminal(fd) {
-		reader := bufio.NewReader(os.Stdin)
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			return "", err
-		}
-		return strings.TrimRight(line, "\r\n"), nil
-	}
-	// ReadPassword turns echo off; Ctrl-C at the prompt would otherwise exit
-	// with the terminal still in that state.
-	if state, err := term.GetState(fd); err == nil {
-		defer onInterrupt(func() { term.Restore(fd, state) })()
-	}
-	b, err := term.ReadPassword(fd)
-	if err != nil {
-		return "", err
-	}
-	return string(b), nil
+// lockedName is the name of the copy that locking name creates.
+func lockedName(name string) string {
+	ext := filepath.Ext(name)
+	return strings.TrimSuffix(name, ext) + "_locked" + ext
 }
 
 func encryptFile(src, password string) error {
-	ext := filepath.Ext(src)
-	base := strings.TrimSuffix(src, ext)
-	dst := base + "_locked" + ext
+	dst := lockedName(src)
 
 	data, err := os.ReadFile(src)
 	if err != nil {
@@ -443,6 +283,10 @@ func replaceFile(path string, data []byte) (err error) {
 	return os.Rename(tmp, path)
 }
 
+// restoreTerminal undoes the full-screen interface when a signal ends the
+// program from onInterrupt.
+var restoreTerminal = func() {}
+
 // onInterrupt arranges for cleanup to run if the process is interrupted or
 // terminated before stop is called; the process then exits as it would have.
 func onInterrupt(cleanup func()) (stop func()) {
@@ -462,6 +306,7 @@ func onInterrupt(cleanup func()) (stop func()) {
 			}
 		}
 		cleanup()
+		restoreTerminal()
 		code := 1
 		if n, ok := sig.(syscall.Signal); ok {
 			code = 128 + int(n)

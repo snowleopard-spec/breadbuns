@@ -16,12 +16,12 @@ architecture, and the edge cases the code handles.
 ## Purpose
 
 - **Batch password protection without Acrobat.** Pick a folder with the
-  arrow keys, choose lock or unlock, review the candidate list, confirm, type
-  one password, and every matching PDF is processed.
+  arrow keys, choose lock or unlock, tick the files, type one password, and
+  every ticked PDF is processed.
 - **Standards-based output.** The result is not a wrapper or a container. It
   is a spec-compliant encrypted PDF (V5/R6, AESV3 crypt filter) that
   independent tooling such as `qpdf --check` accepts.
-- **No stored secrets.** The password is read with terminal echo off, used to
+- **No stored secrets.** The password is shown only as dots, used to
   derive keys in memory, and never written anywhere. There is no recovery
   path if it is forgotten.
 
@@ -33,23 +33,28 @@ go build -o breadbuns .
 ./breadbuns
 ```
 
-There are no flags or arguments. The program runs a fixed sequence:
+There are no flags or arguments. The program is one full-screen interface with
+four screens; `esc` goes back a screen and `ctrl+c` quits.
 
-1. Folder picker (full-screen, arrow keys; `~` jumps home, `q` cancels).
-2. Mode menu: `1` encrypt, `2` decrypt, `q` quit.
-3. Candidate listing. Encrypt mode lists unlocked PDFs whose name does not
-   already end in `_locked`; decrypt mode lists PDFs whose trailer carries an
-   `/Encrypt` entry. Unreadable PDFs are reported separately, never silently
-   dropped. Only the top level of the folder is scanned.
-4. Confirmation, then one password for the whole batch (typed twice when
-   encrypting; an empty entry cancels). Decrypt mode does not need it for PDFs
-   that open without a password and only carry restrictions, and skips the
-   prompt when every listed file is like that.
-5. Per-file results: succeeded, failed with a reason, and, for decrypts, which files needed no password and any integrity warnings.
+1. **Folder.** Arrow keys move, `enter` opens, `backspace` goes up, `~` jumps
+   home. The footer counts the PDFs in the folder being viewed.
+2. **Files.** Every PDF in the folder with its size and state: open, locked,
+   restricted (opens without a password but limits printing or copying),
+   `named _locked` or unreadable. `tab` switches between Lock and Unlock,
+   `space` ticks a file and `a` ticks all or none. Everything that can be
+   processed starts ticked. Lock takes open PDFs whose name does not already
+   end in `_locked`; Unlock takes PDFs whose trailer carries an `/Encrypt`
+   entry. Only the top level of the folder is scanned.
+3. **Password.** One for the whole batch, typed twice when locking. If every
+   ticked file is restricted-only there is no password to type, and `y`
+   confirms instead.
+4. **Progress and results.** Each file gets a mark and, if it failed, a reason.
+   `ctrl+c` during a batch finishes the current file and then stops. A plain
+   summary stays in the terminal after the program closes.
 
-The exit status is 1 if any file failed or the run stopped with an error, and 0
-otherwise, including when you cancel or no file matched. PDFs skipped as
-unreadable do not count as failures.
+The exit status is 1 if any file failed, a batch was stopped part-way, or the
+program hit an error, and 0 otherwise, including when you quit before starting.
+Unreadable PDFs do not count as failures.
 
 Encrypting copies `report.pdf` to `report_locked.pdf` and leaves the original
 untouched. Decrypting replaces the file in place via a temp file and rename,
@@ -58,8 +63,9 @@ so a failed decrypt never leaves a half-written file. An unlock has no undo.
 ## Architecture
 
 ```
-main.go                     orchestration, prompts, per-file encrypt/decrypt
-internal/browse/browse.go   bubbletea folder picker
+main.go                     startup, per-file encrypt/decrypt, closing summary
+app.go                      the interface's state and key handling (bubbletea)
+view.go                     how each screen is drawn, and the colours (lipgloss)
 internal/pdf/               minimal PDF object model, parser and writer
   types.go                  object types and deep Clone
   parser.go                 recursive-descent tokenizer for the raw bytes
@@ -91,15 +97,15 @@ cross-reference table. This makes encryption a single uniform sweep, but it
 means incremental-update history is discarded and anything the parser cannot
 read cannot be written back.
 
-Third-party dependencies are limited to the folder picker (`bubbletea`),
-password entry (`golang.org/x/term`) and Unicode normalization of passwords
-(`golang.org/x/text`). All PDF parsing, writing and cryptography
+Third-party dependencies are limited to the interface (`bubbletea`, `lipgloss`
+and `x/ansi`), the check for a real terminal (`golang.org/x/term`) and Unicode
+normalization of passwords (`golang.org/x/text`). All PDF parsing, writing and cryptography
 is hand-written on the Go standard library.
 
 ### `main.go`
 
-`run()` drives the interactive sequence above and holds the two per-file
-operations.
+`run()` starts the interface and prints the closing summary. The file also holds
+the per-file operations; `processFile` picks one and records the result.
 
 - `encryptFile` reads the source, parses it, generates a random 32-byte file
   key, builds the `/Encrypt` dictionary, and calls `pdf.Write` with an
@@ -114,19 +120,24 @@ operations.
 - `replaceFile` writes to a temporary file in the same folder, syncs it, and
   renames it into place. It keeps an existing file's permissions, follows
   symlinks, and removes the temporary file on failure or Ctrl-C.
-- `readPassword` uses `term.ReadPassword` on a terminal and falls back to a
-  plain line read otherwise, which is what lets the tests drive it.
 
-### `internal/browse/browse.go`
+### `app.go`
 
-A small `bubbletea` model. It lists the non-hidden subdirectories of the
-current path plus a `[ Use this folder ]` entry and a `..` entry when a parent
-exists. Arrow keys or `j`/`k` move, enter or right descends or selects,
-backspace or left ascends, `~` jumps to the home directory, `q`, `Esc` or
-`Ctrl-C` cancels. `Pick(start)` runs the program in the alternate screen and
-returns the chosen absolute path or `ErrCancelled`. A list longer than the
-terminal scrolls to keep the highlighted line in view; the test covers that,
-while the key handling is pure terminal interaction and has none.
+One `bubbletea` model for all four screens. `Update` hands each key to the
+current screen's handler. Files are read, and later processed, one at a time in
+the background, each reply starting the next, so the interface stays
+responsive. Each scan has a number, so a late reply from a folder already left
+is ignored. The typed password is dropped from the model when the batch ends or
+the screen is left.
+
+### `view.go`
+
+Draws the box, lists and colours. Each colour has a dark- and a light-terminal
+value, and every state also has a word or symbol, so nothing depends on colour;
+`NO_COLOR` is respected. Lists scroll to keep the highlighted row in view, and
+blank lines are dropped when the window is short. File and folder names are
+stripped of control characters before drawing, because a name can contain
+terminal escape codes.
 
 ### `internal/pdf/types.go`
 
@@ -321,7 +332,7 @@ was asked to unlock, which failed twice before version 1.2.
   other filters cannot be read, so the file cannot be rewritten and is
   reported as failed.
 - **Top-level folder only, PDF only, interactive only.** No recursion, no
-  other formats, and the folder picker needs a real terminal.
+  other formats, and the interface needs a real terminal.
 
 ## Testing
 
@@ -337,7 +348,7 @@ go test ./...
 | `main_test.go` | `encryptFile` leaves the original byte-identical, produces an encrypted `_locked` copy, a wrong-password decrypt leaves it encrypted, the right password unlocks it. |
 | `files_test.go` | A failed encrypt keeps an earlier `_locked` copy; an unlock keeps permissions and follows symlinks; restriction-only PDFs unlock without a password; a failed file is reported for the exit status. |
 | `internal/pdf/regress_test.go` | Malformed numbers and streams neither panic nor hang; unreadable content that the document uses is an error; indirect lengths, deleted objects and signature contents are handled correctly. |
-| `internal/browse/browse_test.go` | A folder list longer than the terminal scrolls with the highlighted line in view. |
+| `app_test.go` | Drives the interface with simulated keys: only ticked files are locked; mismatched, empty and wrong passwords change nothing; `enter` alone never unlocks restriction-only files; `ctrl+c` finishes the current file. Every screen fits and stays aligned at several window sizes with long, wide and hostile file names. |
 | `legacy_test.go` | With `qpdf`, encrypts the sample as RC4-40 (R2), RC4-128 (R3 and R4), AES-128 (R4) and AES-128 with object streams and cleartext metadata; each unlocks with the user password and with the owner password, rejects a wrong one, passes `qpdf --check`, and has every stream byte-identical to qpdf's own decryption. |
 | `acrobat_test.go` | The Acrobat fixture (linearized, object streams, padded `/U`) unlocks with its page tree intact, re-locks, unlocks again, and passes `qpdf --check` with three pages. The qpdf cleartext-metadata fixture unlocks with its XMP stream readable. |
 
@@ -365,5 +376,6 @@ install it with `brew install qpdf` for the independent validation.
   Malformed files no longer crash or hang a batch. Indirect stream lengths,
   deleted objects, signature contents and AES-256 revision 5 are handled
   correctly. Passwords are normalized (SASLprep). Restriction-only PDFs unlock
-  without a password. The folder list scrolls. The exit status is 1 if any
-  file failed. Lower memory use.
+  without a password. The exit status is 1 if any file failed. Lower
+  memory use. New full-screen interface: tick individual files, see each
+  file's state first, live progress, colours for dark and light terminals.
